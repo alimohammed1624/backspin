@@ -118,5 +118,7 @@ await report(snow, "", 0);
 await report(snow, "/Stopped", 0);
 await eventually(async () => near((await find(live.Name))[0]?.playedMs, 3000));
 step("an app that goes away counts only for what it played");
+await eventually(async () => assert.equal((await listens()).length, before + 10));
+await Bun.sleep(3000);
 assert.equal((await listens()).length, before + 10);
 step("nothing was sent twice");

@@ -1,34 +1,27 @@
 # backspin
 
 Your listening history from Jellyfin and Navidrome in one place, turned into a
-rewind for any dates you choose. Later, your queue will follow you between
-devices too.
+rewind for any dates you choose. Your queue can follow you between devices too.
 
-> **Status: early development.** There is no release to install yet.
+## What it does
 
-## What it will do
+**Rewind.** Pick any dates: last week, one summer, a whole decade. You get your
+top music, a record that shows when you listened, how it compares with the time
+before, what was new, what came back and what you had on repeat. Quiet periods get
+a shorter story.
 
-### 1. Rewind (first release)
+**Playlists.** Save any period to Navidrome or Jellyfin.
 
-- Pick any range: last week, one summer, a whole decade.
-- See top music, a comparison with the previous period, and discoveries and
-  comebacks. Short or quiet periods get a shorter story.
-- Save any period as a playlist.
-- Import past listening from Spotify's extended streaming history, Jellyfin's
-  Playback Reporting plugin and Navidrome's own history.
-- Count each listen once, even when it is reported twice.
+**Continue here.** Move what is queued on one device to another, with the same
+track and position, even from Navidrome to Jellyfin and back. It always asks
+before it replaces something that is playing. Apps differ in how well they share
+their queue.
 
-### 2. Continue here (second release)
+**One history.** Plays come from both servers through small plugins, and past ones
+from Spotify's extended streaming history and Jellyfin's Playback Reporting. A
+listen counts once, even when it is reported twice.
 
-- Open another device and get an offer to continue: same queue, track and
-  position.
-- It always asks. It never takes over a device that is already playing.
-- Works across Jellyfin and Navidrome when both have the track.
-
-This depends on player apps being able to save and restore a queue, so support
-will vary by app.
-
-## How it will fit together
+## How it fits together
 
 ```
 Jellyfin  -- thin plugin --\
@@ -60,9 +53,12 @@ bun server/e2e/ui.ts               # browser check, after the one above
 bun server/e2e/imports.ts          # imports, after the ones above
 bun dev/stack.ts down             # remove all of it
 
+bun dev/demo.ts                   # the page with two years of made-up listening, no servers needed
 bun dev/stack.ts up --plugins     # the same, with the real plugins built and installed
 bun dev/plugin-jellyfin.ts        # real playback through Jellyfin
-bun dev/plugins.ts                # real playback through Navidrome, about 4 minutes
+bun dev/plugins.ts                # real playback through Navidrome, about 6 minutes
+bun dev/playlists.ts              # playlists on both servers, on a fresh stack
+bun dev/continue.ts               # moving a queue to the Jellyfin web player, on a fresh stack
 ```
 
 `--name` and `--port` let several stacks run side by side. The

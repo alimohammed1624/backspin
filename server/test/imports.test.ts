@@ -36,7 +36,7 @@ test("Spotify ZIP: plays are added once, other kinds are counted, private fields
     "Spotify Extended Streaming History/ReadMe.pdf": strToU8("%PDF"),
   });
   expect(importSpotify(db, account.person_id, zip)).toEqual({
-    added: 2, known: 1, skipped: { podcasts: 1, audiobooks: 1, removedTracks: 1, videos: 1 }, unreadable: 2, adjustedTimes: 0, maybeIncomplete: false,
+    added: 2, known: 1, moved: 0, skipped: { podcasts: 1, audiobooks: 1, removedTracks: 1, videos: 1 }, unreadable: 2, adjustedTimes: 0, maybeIncomplete: false,
   });
   expect(importSpotify(db, account.person_id, zip).added).toBe(0);
   expect(listens().map((l) => [l.started_at, l.counted])).toEqual([[Date.UTC(2024, 2, 1, 10), 1], [Date.UTC(2024, 2, 1, 10, 59, 55), 0]]);
@@ -75,11 +75,16 @@ test("Playback Reporting: local time, own music only, odd lengths", () => {
     row({ 1: "someone" }), row({ 3: "Movie" }), row({ 0: "yesterday" }), row({ 0: "2026-10-25 02:30:00" }),
   ]);
   const report = importPlaybackReporting(db, account, data, "Europe/Berlin");
-  expect(report).toEqual({ added: 4, known: 0, skipped: { otherPeople: 1, notMusic: 1 }, unreadable: 1, adjustedTimes: 1, maybeIncomplete: false });
+  expect(report).toEqual({ added: 4, known: 0, moved: 0, skipped: { otherPeople: 1, notMusic: 1 }, unreadable: 1, adjustedTimes: 1, maybeIncomplete: false });
   expect(listens().map((l) => [l.started_at, l.estimated, l.counted]).slice(0, 3)).toEqual([
     [Date.UTC(2026, 6, 1, 10), 0, 1], [Date.UTC(2026, 6, 1, 11), 1, 1], [Date.UTC(2026, 6, 1, 12), 0, 0],
   ]);
   expect(importPlaybackReporting(db, account, data, "Europe/Berlin").added).toBe(0);
+  // Berlin was a mistake. The same file again, with the right timezone, puts it right.
+  const again = importPlaybackReporting(db, account, data, "UTC");
+  expect([again.added, again.moved, again.known]).toEqual([0, 4, 0]);
+  expect(listens()[0].started_at).toBe(Date.UTC(2026, 6, 1, 12));
+  expect(listens()).toHaveLength(4);
   expect(() => importPlaybackReporting(db, account, strToU8("nope"), "UTC")).toThrow("not a playback_reporting.db");
   expect(() => importPlaybackReporting(db, account, new Database(":memory:").serialize(), "UTC")).toThrow();
 });
@@ -88,6 +93,9 @@ test("a view posing as the table is refused, not run", () => {
   const trap = new Database(":memory:");
   trap.run("CREATE VIEW PlaybackActivity AS WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n) SELECT x DateCreated, x UserId, x ItemId, x ItemType, x ItemName, x ClientName, x DeviceName, x PlayDuration FROM n");
   expect(() => importPlaybackReporting(db, account, trap.serialize(), "UTC")).toThrow("not a playback_reporting.db");
+  const slow = new Database(":memory:");
+  slow.run("CREATE TABLE PlaybackActivity (DateCreated TEXT, UserId TEXT, ItemId TEXT, ItemType TEXT, ItemName TEXT, ClientName TEXT, DeviceName TEXT AS (hex(zeroblob(100000000))), PlayDuration INT)");
+  expect(() => importPlaybackReporting(db, account, slow.serialize(), "UTC")).toThrow("not a playback_reporting.db");
 });
 
 test("a live play and its Playback Reporting row are one listen, and good tags are kept", () => {

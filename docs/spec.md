@@ -156,35 +156,52 @@ listens, and sending an old play again changes nothing.
 
 ## 6. Rewind
 
-- Any start and end date, in the viewer's timezone, plus shortcuts.
-- Always: listens, minutes, top artists, albums and tracks.
-- When there is enough data: comparison with the previous period of equal
-  length, discoveries, comebacks, obsessions, listening clock and eras.
-- A card with too little data is left out, not padded.
-- "Discovery" means first play in the known history. The page shows where known
-  history begins, so early dates are not misread.
+- Any first and last day, in the viewer's timezone, plus shortcuts. The address
+  keeps the period, so it can be bookmarked.
+- Always: listens, playing time, skips, top artists, albums and tracks. A track by
+  "Band; Guest" counts for the band.
+- **The record** shows when you listened. It plays from the edge inwards, one
+  groove per day, week, month or year depending on the length, and the angle is
+  the hour of the day. The same numbers are in a table.
+- Shown only when there is enough to go on, never padded:
+
+| Story | Needs |
+|---|---|
+| Compared with before | The equally long period just before is fully known, and both have 10 listens |
+| Never played before | 30 days of history before the period |
+| Back after a long time | An artist with 5 earlier listens, away for 180 days, then 3 listens |
+| On repeat | One track 7 times within 7 days |
+| Months that belonged to someone | 180 days and 100 listens. An artist needs 8 listens and a fifth of a month |
+| Busiest day | A week or longer, with 5 listens on that day |
+
+- The page says where known history begins, so early dates are not misread.
 
 ## 7. Playlists
 
-- Save the top tracks of any period to Navidrome or Jellyfin, private by default.
-- Tracks missing on that server are left out and listed.
-- Saving the same rewind again updates its playlist instead of adding another.
+- The 50 most played tracks of a period can be saved to Navidrome or Jellyfin,
+  most played first, as a private playlist.
+- The plugin finds each track on its server, and backspin decides which one it is
+  by the rules in section 4. Tracks that are not there are left out and listed.
+- Saving the same period again updates its playlist. One that was deleted on the
+  server is made anew.
 
 ## 8. Continue here
 
-- The service keeps the latest queue per device: tracks, position in the queue,
-  time within the track, and when it changed.
-- Moving a queue is always the person's choice. A device that is playing is
-  never interrupted without confirmation.
-- The target's previous queue is saved first, so the move can be undone.
-- Missing tracks are skipped and named. If the current track is missing, the
-  next available one starts from the beginning.
-- Navidrome targets receive the queue through its saved play queue. Jellyfin
-  targets receive a remote play command if they are connected and support it.
-  Otherwise the queue is offered as a playlist.
-- A queue the service wrote itself is not treated as a new change.
-- Jellyfin 12.4 does not keep its session queue current during playback, so the
-  plugin must work from what clients report and show how old a queue is.
+- The page asks both plugins what is on this person's devices: the queue Navidrome
+  keeps for its apps, and the Jellyfin devices that are connected.
+- Moving a queue is always the person's choice. If the target is playing, they
+  are asked first. A Jellyfin device that was playing is paused once its queue has
+  moved.
+- The queue keeps its order, current track and position. Missing tracks are left
+  out and named. If the current track is missing, the next available one starts
+  from its beginning.
+- A queue that was replaced can be put back.
+- A Navidrome app has to restore the saved queue itself.
+- Jellyfin 12.4 passes on a device's queue only when playback stops. If the queue
+  it has does not contain the current track, only that track moves, and the page
+  says so.
+- Plugins collect this and other work by asking, because Navidrome's cannot be
+  called. backspin holds the question open until there is something to do.
 
 ## 9. Safety
 

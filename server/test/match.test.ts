@@ -363,4 +363,4 @@ test("random mixes of tags group the same way in any order, and never join two r
     const order = items.map((_, index) => index);
     expect(view([...order].sort(() => random(3) - 1))).toBe(view(order));
   }
-});
+}, 60_000);

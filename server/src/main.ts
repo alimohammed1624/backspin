@@ -28,7 +28,9 @@ console.log(`backspin is listening on port ${server.port}`);
 
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.on(signal, async () => {
-    await server.stop();
+    // Plugins hold a request open while they wait for work. Everything else is done by then.
+    await Promise.race([server.stop(), Bun.sleep(1500)]);
+    await server.stop(true);
     db.close();
     process.exit(0);
   });

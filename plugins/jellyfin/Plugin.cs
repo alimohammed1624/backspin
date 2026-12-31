@@ -39,5 +39,6 @@ public class ServiceRegistrator : IPluginServiceRegistrator
         services.AddSingleton<Outbox>();
         services.AddHostedService(provider => provider.GetRequiredService<Outbox>());
         services.AddHostedService<PlayRecorder>();
+        services.AddHostedService<Worker>();
     }
 }

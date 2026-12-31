@@ -112,7 +112,10 @@ func lookUp(username, id string) (item, error) {
 	if err := subsonic("getSong", username, url.Values{"id": {id}}, &answer); err != nil {
 		return item{}, err
 	}
-	s := answer.Song
+	return answer.Song.item(), nil
+}
+
+func (s song) item() item {
 	result := item{
 		ID: s.ID, Title: s.Title, Artist: s.Artist, AlbumArtist: s.DisplayAlbumArtist, Album: s.Album,
 		DurationMs: s.Duration * 1000, MBID: s.MusicBrainzID,
@@ -124,7 +127,7 @@ func lookUp(username, id string) (item, error) {
 	if len(s.ISRC) == 1 {
 		result.ISRC = s.ISRC[0]
 	}
-	return result, nil
+	return result
 }
 
 // --- Measured plays
@@ -146,6 +149,9 @@ type session struct {
 // lateBy is how long after a track should have ended the next sign of life may come.
 const lateBy = 60_000
 
+// roundingMs is how far two times in whole seconds can be off together, with some delay.
+const roundingMs = 1500
+
 // advance adds the time that passed since the last report, if it was playing.
 // A negative position means the player did not say where it was.
 func (s *session) advance(now, position int64, rate float64) {
@@ -162,8 +168,9 @@ func (s *session) advance(now, position int64, rate float64) {
 			// The player went away at some point nobody knows, so only what it reported counts.
 			return
 		}
-		// Less progress than time means it stalled. More, or going back, means a seek.
-		if moved := int64(float64(position-s.Position) / rate); position >= 0 && moved >= 0 && moved < elapsed {
+		// The position is exact and the time is in whole seconds, so the position
+		// counts. Only if it moved further than time allows, or back, was it a seek.
+		if moved := int64(float64(position-s.Position) / rate); position >= 0 && moved >= 0 && moved < elapsed+roundingMs {
 			elapsed = moved
 		}
 		s.PlayedMs += min(elapsed, remaining)
@@ -352,6 +359,24 @@ type history struct {
 	// Count of scrobbles up to From when last complete. A change means some were added late.
 	Count     int64 `json:"count"`
 	CheckedAt int64 `json:"checked"`
+	// Arrived is how many backspin has said it holds. Fewer later means it lost some.
+	Arrived int64 `json:"arrived"`
+}
+
+// checkArrived starts over if backspin has less history than it once had, because
+// its database was restored from a backup or replaced. Sending plays again does no harm.
+func checkArrived(userKey string, arrived int64) error {
+	at := historyPrefix + userKey
+	var h history
+	found, err := load(at, &h)
+	if err != nil || !found || arrived == h.Arrived {
+		return err
+	}
+	if arrived < h.Arrived {
+		h = history{}
+	}
+	h.Arrived = arrived
+	return save(at, h)
 }
 
 const recheckAfterMs = 24 * 60 * 60 * 1000
@@ -388,7 +413,7 @@ func applyReopens(userKey string, h *history) ([]string, error) {
 	return notes, nil
 }
 
-func syncHistory(name, userKey string, deadline time.Time) error {
+func syncHistory(name, userKey string, limit deadline) error {
 	at := historyPrefix + userKey
 	var h history
 	if _, err := load(at, &h); err != nil {
@@ -416,14 +441,14 @@ func syncHistory(name, userKey string, deadline time.Time) error {
 			return err
 		}
 		if count != h.Count {
-			h = history{}
+			h = history{Arrived: h.Arrived}
 		}
 		h.CheckedAt = now
 	}
 
 	songs := map[string]item{}
 	from := h.From
-	for options := (&host.ScrobbleOptions{FromTimestamp: &from, MaxItems: batchSize}); options != nil && time.Now().Before(deadline); {
+	for options := (&host.ScrobbleOptions{FromTimestamp: &from, MaxItems: batchSize}); options != nil && limit.left() > 0; {
 		refs, next, err := host.ScrobbleRetrieverGetScrobbles(name, *options)
 		if err != nil {
 			return err
@@ -449,7 +474,8 @@ func syncHistory(name, userKey string, deadline time.Time) error {
 				continue
 			}
 			batch = append(batch, play{
-				Feed: "history", ID: fmt.Sprint(r.ID), User: userRef{userKey}, Item: details,
+				// The time is part of it, because a restored Navidrome uses the same numbers again.
+				Feed: "history", ID: fmt.Sprintf("%d@%d", r.ID, r.SubmissionTime), User: userRef{userKey}, Item: details,
 				ReportedAt: r.SubmissionTime * 1000, DescribedAt: now,
 			})
 		}

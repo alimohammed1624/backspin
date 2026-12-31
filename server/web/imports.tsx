@@ -13,9 +13,9 @@ const SKIPPED: Record<string, (n: number) => string> = {
 };
 
 function combine(reports: ImportReport[]): ImportReport {
-  const total: ImportReport = { added: 0, known: 0, skipped: {}, unreadable: 0, adjustedTimes: 0, maybeIncomplete: reports.some((r) => r.maybeIncomplete) };
+  const total: ImportReport = { added: 0, known: 0, moved: 0, skipped: {}, unreadable: 0, adjustedTimes: 0, maybeIncomplete: reports.some((r) => r.maybeIncomplete) };
   for (const r of reports) {
-    for (const key of ["added", "known", "unreadable", "adjustedTimes"] as const) total[key] += r[key];
+    for (const key of ["added", "known", "moved", "unreadable", "adjustedTimes"] as const) total[key] += r[key];
     for (const [reason, n] of Object.entries(r.skipped)) total.skipped[reason] = (total.skipped[reason] ?? 0) + n;
   }
   return total;
@@ -25,7 +25,8 @@ function Result({ report }: { report: ImportReport }) {
   return (
     <div role="status">
       <p><strong>{plural(report.added, "play", "plays")} added</strong></p>
-      <ul class="soft">
+      <ul class="soft notes">
+        {report.moved > 0 && <li>{plural(report.moved, "play was", "plays were")} already here and moved to the right time</li>}
         {report.known > 0 && <li>{plural(report.known, "play was", "plays were")} already here</li>}
         {Object.entries(report.skipped).map(([reason, n]) => <li key={reason}>{SKIPPED[reason]?.(n) ?? `${n} left out`}</li>)}
         {report.unreadable > 0 && <li>{plural(report.unreadable, "row", "rows")} could not be read</li>}
@@ -100,7 +101,8 @@ function Upload({ label, accept, multiple = false, path, onDone }: UploadProps) 
 const ownZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 const zones = [...new Set(["UTC", ownZone, ...Intl.supportedValuesOf("timeZone")])].sort();
 
-export function Imports({ jellyfin, onDone }: { jellyfin: boolean; onDone: () => void }) {
+/** `jellyfin` is null when this backspin has no Jellyfin server at all. */
+export function Imports({ jellyfin, onDone }: { jellyfin: boolean | null; onDone: () => void }) {
   const [zone, setZone] = useState(ownZone);
   return (
     <section>
@@ -111,8 +113,8 @@ export function Imports({ jellyfin, onDone }: { jellyfin: boolean; onDone: () =>
         Ask Spotify for your Extended streaming history, then choose the ZIP it sends you. Your location and IP address are not kept.
       </p>
       <Upload label="Spotify ZIP or JSON files" accept=".zip,.json" multiple path={(name) => `import/spotify?${new URLSearchParams({ name })}`} onDone={onDone} />
-      <h3>Jellyfin Playback Reporting</h3>
-      {jellyfin ? (
+      {jellyfin !== null && <h3>Jellyfin Playback Reporting</h3>}
+      {jellyfin === null ? null : jellyfin ? (
         <>
           <p class="soft">Choose playback_reporting.db from Jellyfin's data folder. Only your own music plays are imported.</p>
           <label>
@@ -121,6 +123,9 @@ export function Imports({ jellyfin, onDone }: { jellyfin: boolean; onDone: () =>
               {zones.map((z) => <option key={z}>{z}</option>)}
             </select>
           </label>
+          <p class="soft">
+            In Docker this is UTC, unless you set another one with TZ. If the hours turn out wrong, import the file again with another timezone.
+          </p>
           <Upload label="playback_reporting.db" accept=".db" path={() => `import/playback-reporting?timezone=${encodeURIComponent(zone)}`} onDone={onDone} />
         </>
       ) : (

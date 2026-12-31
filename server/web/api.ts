@@ -26,6 +26,7 @@ export class ApiError extends Error {
 export interface ImportReport {
   added: number;
   known: number;
+  moved: number;
   skipped: Record<string, number>;
   unreadable: number;
   adjustedTimes: number;

@@ -30,6 +30,9 @@ func (*plugin) OnInit() error {
 	if _, err := host.SchedulerScheduleRecurring("@every 1m", "", "sync"); err != nil {
 		return err
 	}
+	if _, err := host.SchedulerScheduleRecurring("@every 20s", "", workSchedule); err != nil {
+		return err
+	}
 	// Start right away instead of after the first minute.
 	_, err := host.SchedulerScheduleOneTime(2, "", "first-sync")
 	return err
@@ -38,8 +41,24 @@ func (*plugin) OnInit() error {
 // Navidrome stops a callback after 30 seconds, so each run ends well before that.
 const runBudget = 18 * time.Second
 
-func (*plugin) OnCallback(scheduler.SchedulerCallbackRequest) error {
-	deadline := time.Now().Add(runBudget)
+// A deadline in Unix milliseconds. Inside a plugin only the time of day can be
+// relied on: the steady clock that time.Until uses does not move while waiting.
+type deadline int64
+
+func after(d time.Duration) deadline { return deadline(time.Now().Add(d).UnixMilli()) }
+
+func (d deadline) left() time.Duration {
+	return max(0, time.Duration(int64(d)-time.Now().UnixMilli())*time.Millisecond)
+}
+
+func (*plugin) OnCallback(r scheduler.SchedulerCallbackRequest) error {
+	if r.ScheduleID == workSchedule {
+		if err := doWork(after(runBudget)); err != nil {
+			warn("could not ask for work: %v", err)
+		}
+		return nil
+	}
+	limit := after(runBudget)
 	keys, err := syncUsers()
 	if err != nil {
 		warn("could not send users: %v", err)
@@ -51,7 +70,7 @@ func (*plugin) OnCallback(scheduler.SchedulerCallbackRequest) error {
 		return nil
 	}
 	for name, key := range keys {
-		if err := syncHistory(name, key, deadline); err != nil {
+		if err := syncHistory(name, key, limit); err != nil {
 			warn("could not send scrobble history: %v", err)
 			return nil
 		}
@@ -106,7 +125,9 @@ func save(key string, value any) error {
 }
 
 // post sends JSON to backspin and decodes the answer into result, if given.
-func post(path string, body, result any) error {
+func post(path string, body, result any) error { return postWithin(10*time.Second, path, body, result) }
+
+func postWithin(limit time.Duration, path string, body, result any) error {
 	address, _ := host.ConfigGet("url")
 	token, _ := host.ConfigGet("token")
 	if address == "" || token == "" {
@@ -122,7 +143,7 @@ func post(path string, body, result any) error {
 		Headers:           map[string]string{"Content-Type": "application/json", "Authorization": "Bearer " + token},
 		Body:              data,
 		NoFollowRedirects: true,
-		TimeoutMs:         10_000,
+		TimeoutMs:         int32(limit.Milliseconds()),
 	})
 	if err != nil {
 		return err

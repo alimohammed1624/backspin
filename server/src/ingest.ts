@@ -126,11 +126,11 @@ function parsePlay(value: unknown, server: ServerKind, now: number) {
   const user = parseUser(play.user, server);
   const item = parseItem(play.item);
   if (server === "jellyfin") item.id = plainGuid(item.id);
-  const played = optionalMs(play, "playedMs");
+  // Navidrome's history does not say how long a song played.
+  const played = play.feed === "live" ? optionalMs(play, "playedMs") : null;
   if (played !== null && played > MAX_PLAYED_MS) throw new Invalid("playedMs is longer than a week");
   if (played !== null && played < 0) throw new Invalid("playedMs is negative");
-  // Navidrome's history does not say how long a song played.
-  const playedMs = play.feed === "live" ? played : null;
+  const playedMs = played;
 
   const time = (key: string) => optionalTime(play, key, now);
   const [started, ended, reported] = [time("startedAt"), time("endedAt"), time("reportedAt")];
@@ -169,8 +169,16 @@ export interface Owner {
 
 const describe = (i: ItemInput) => [i.title, i.artist, i.albumArtist, i.album, i.durationMs, i.path, i.mbid, i.isrc] as const;
 
-/** Stores plays and brings listens up to date. Returns which ones were new. */
-export function storePlays(db: Database, source: string, entries: { owner: Owner; play: PlayInput }[]): boolean[] {
+export type Stored = "added" | "known" | "moved";
+
+/**
+ * Stores plays and brings listens up to date. A play that is already here stays as
+ * it is, except that with `correctTimes` it takes over a different time. Only
+ * imports use that, where the person says which timezone the file is in.
+ */
+export function storePlays(
+  db: Database, source: string, entries: { owner: Owner; play: PlayInput }[], { correctTimes = false } = {},
+): Stored[] {
   type Known = { id: number; described_at: number } & Record<
     "title" | "artist" | "album_artist" | "album" | "duration_ms" | "path" | "mbid" | "isrc", string | number | null
   >;
@@ -183,7 +191,10 @@ export function storePlays(db: Database, source: string, entries: { owner: Owner
     `UPDATE items SET described_at = ?, title = ?, artist = ?, album_artist = ?, album = ?, duration_ms = ?, path = ?,
        mbid = ?, isrc = ? WHERE id = ?`,
   );
-  const seen = db.query("SELECT 1 FROM observations WHERE feed = ? AND scope = ? AND source_id = ?");
+  const seen = db.query<{ id: number; item_id: number; start_hi: number }, [string, string, string]>(
+    "SELECT id, item_id, start_hi FROM observations WHERE feed = ? AND scope = ? AND source_id = ?",
+  );
+  const move = db.query("UPDATE observations SET start_lo = ?, start_hi = ?, ended_at = ? WHERE id = ?");
   const insert = db.query(
     `INSERT INTO observations (person_id, account_id, item_id, feed, scope, source_id, start_lo, start_hi, ended_at,
        played_ms, client, device, received_at)
@@ -192,10 +203,16 @@ export function storePlays(db: Database, source: string, entries: { owner: Owner
   const now = Date.now();
   const changedItems = new Set<number>();
   const touched = new Map<number, Set<number>>();
-  const added = entries.map(({ owner, play }) => {
+  const stored = entries.map(({ owner, play }): Stored => {
     const scope = owner.accountId === null ? `person:${owner.personId}` : `account:${owner.accountId}`;
     // Sending an old play again changes nothing, not even the description of its track.
-    if (seen.get(play.feed, scope, play.sourceId)) return false;
+    const old = seen.get(play.feed, scope, play.sourceId);
+    if (old && correctTimes && old.start_hi !== play.startHi) {
+      move.run(play.startLo, play.startHi, play.endedAt, old.id);
+      touched.set(owner.personId, (touched.get(owner.personId) ?? new Set()).add(old.item_id));
+      return "moved";
+    }
+    if (old) return "known";
     const description = describe(play.item);
     const known = findItem.get(source, play.item.id);
     const itemId = known?.id ?? Number(addItem.run(source, play.item.id, play.describedAt, ...description).lastInsertRowid);
@@ -214,14 +231,14 @@ export function storePlays(db: Database, source: string, entries: { owner: Owner
         if (next !== current) changedItems.add(itemId);
       }
     }
-    return true;
+    return "added";
   });
   if (changedItems.size) rematch(db, changedItems);
   const trackOf = db.query<{ track_id: number }, [number]>("SELECT track_id FROM items WHERE id = ?");
   for (const [personId, itemIds] of touched) {
     rebuildListens(db, personId, [...itemIds].map((id) => trackOf.get(id)!.track_id));
   }
-  return added;
+  return stored;
 }
 
 export interface IngestResult {
@@ -252,13 +269,13 @@ export function ingest(db: Database, server: ServerKind, body: unknown): IngestR
         const account = accountForPlay(db, server, user);
         return { owner: { personId: account.person_id, accountId: account.id }, play };
       });
-      const added = storePlays(db, server, entries).filter(Boolean).length;
+      const added = storePlays(db, server, entries).filter((s) => s === "added").length;
       return { added, known: entries.length - added, rejected };
     })
     .immediate();
 }
 
-/** Takes the full list of users the Navidrome plugin can see right now. Answers with the markers it should remove. */
+/** Takes the full list of users the Navidrome plugin can see right now. Answers with the markers it should remove, and how much of each history is here. */
 export function ingestUsers(db: Database, server: ServerKind, body: unknown) {
   if (server !== "navidrome") throw new Invalid("Only the Navidrome plugin sends users");
   const { users } = fields(body, "body");
@@ -271,6 +288,12 @@ export function ingestUsers(db: Database, server: ServerKind, body: unknown) {
   });
   if (new Set(parsed.map((u) => u.key)).size < parsed.length) throw new Invalid("Each key may appear once");
   db.transaction(() => updatePluginUsers(db, server, parsed))();
-  // Used or unknown, none of them is needed any more.
-  return { done: parsed.flatMap((u) => u.markers) };
+  // Lets the plugin notice that this database was restored or replaced, and send its history again.
+  const count = db.query<{ n: number }, [string, string]>(
+    `SELECT count(*) n FROM observations WHERE feed = 'navidrome-history'
+       AND account_id = (SELECT account_id FROM plugin_keys WHERE server = ? AND key = ?)`,
+  );
+  const history = Object.fromEntries(parsed.map((u) => [u.key, count.get(server, u.key)!.n]));
+  // Used or unknown, none of these markers is needed any more.
+  return { done: parsed.flatMap((u) => u.markers), history };
 }
