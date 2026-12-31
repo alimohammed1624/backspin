@@ -47,8 +47,7 @@ public sealed class Outbox(IApplicationPaths paths, IHttpClientFactory http, ILo
                 continue;
             }
 
-            File.WriteAllText(file + ".part", JsonSerializer.Serialize(play));
-            File.Move(file + ".part", file, true);
+            WriteSafely(file, JsonSerializer.Serialize(play));
         }
 
         _news.Release();
@@ -58,7 +57,7 @@ public sealed class Outbox(IApplicationPaths paths, IHttpClientFactory http, ILo
     {
         await base.StopAsync(cancellationToken).ConfigureAwait(false);
         // The recorder has stopped before this and put every play in the outbox complete.
-        File.Delete(UnfinishedFile);
+        ForgetUnfinished();
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -87,18 +86,46 @@ public sealed class Outbox(IApplicationPaths paths, IHttpClientFactory http, ILo
         }
     }
 
+    /// <summary>After a power cut the file is either there in full or not at all.</summary>
+    private static void WriteSafely(string file, string text)
+    {
+        using (var stream = File.Create(file + ".part"))
+        {
+            stream.Write(System.Text.Encoding.UTF8.GetBytes(text));
+            stream.Flush(true);
+        }
+
+        File.Move(file + ".part", file, true);
+    }
+
+    private void Refuse(string file, string reason)
+    {
+        // Kept, in case the reason was a mistake such as a wrong clock.
+        Directory.CreateDirectory(RefusedFolder);
+        File.Move(file, Path.Combine(RefusedFolder, Path.GetFileName(file)), true);
+        logger.LogWarning("A play was moved to {Folder}: {Reason}", RefusedFolder, reason);
+    }
+
+    private void ForgetUnfinished()
+    {
+        // Deleting fails if the folder was never needed.
+        if (File.Exists(UnfinishedFile))
+        {
+            File.Delete(UnfinishedFile);
+        }
+    }
+
     private void SaveUnfinished()
     {
         var plays = Snapshot?.Invoke() ?? [];
         if (plays.Count == 0)
         {
-            File.Delete(UnfinishedFile);
+            ForgetUnfinished();
             return;
         }
 
         Directory.CreateDirectory(_folder);
-        File.WriteAllText(UnfinishedFile + ".part", JsonSerializer.Serialize(plays));
-        File.Move(UnfinishedFile + ".part", UnfinishedFile, true);
+        WriteSafely(UnfinishedFile, JsonSerializer.Serialize(plays));
     }
 
     /// <summary>After a clean stop these were finished and sent under the same IDs, so sending them again adds nothing.</summary>
@@ -134,9 +161,18 @@ public sealed class Outbox(IApplicationPaths paths, IHttpClientFactory http, ILo
             }
 
             var plays = new List<JsonElement>();
+            var sent = new List<string>();
             foreach (var file in files)
             {
-                plays.Add(JsonSerializer.Deserialize<JsonElement>(await File.ReadAllTextAsync(file, cancel).ConfigureAwait(false)));
+                try
+                {
+                    plays.Add(JsonSerializer.Deserialize<JsonElement>(await File.ReadAllTextAsync(file, cancel).ConfigureAwait(false)));
+                    sent.Add(file);
+                }
+                catch (JsonException)
+                {
+                    Refuse(file, "the file is damaged");
+                }
             }
 
             using var request = new HttpRequestMessage(HttpMethod.Post, config.Url.TrimEnd('/') + "/api/plugin/plays")
@@ -157,13 +193,10 @@ public sealed class Outbox(IApplicationPaths paths, IHttpClientFactory http, ILo
             var answer = await response.Content.ReadFromJsonAsync<Answer>(JsonSerializerOptions.Web, timeout.Token).ConfigureAwait(false);
             foreach (var refusal in answer?.Rejected ?? [])
             {
-                // Kept, in case the reason was a mistake such as a wrong clock.
-                Directory.CreateDirectory(RefusedFolder);
-                File.Copy(files[refusal.Index], Path.Combine(RefusedFolder, Path.GetFileName(files[refusal.Index])), true);
-                logger.LogWarning("A play was refused and moved to {Folder}: {Reason}", RefusedFolder, refusal.Error);
+                Refuse(sent[refusal.Index], refusal.Error);
             }
 
-            foreach (var file in files)
+            foreach (var file in sent)
             {
                 File.Delete(file);
             }

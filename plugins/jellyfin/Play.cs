@@ -48,10 +48,13 @@ public record Play
 /// <summary>One track playing in one session. Adds up the time it really played.</summary>
 public class Listening(ItemInfo item, IReadOnlyList<UserRef> users, string? client, string? device, long startedAt, long position, string? playSessionId)
 {
+    private const long Minute = 60_000;
+
     private readonly long _startedAt = startedAt;
     private long _last = startedAt;
     private long _position = position;
     private bool _playing = true;
+    private bool _reportsProgress;
 
     public ItemInfo Item { get; } = item;
 
@@ -65,27 +68,35 @@ public class Listening(ItemInfo item, IReadOnlyList<UserRef> users, string? clie
     // The same play keeps its IDs, so one saved before a crash is recognised if it was finished after all.
     private readonly List<string> _ids = users.Select(_ => Guid.NewGuid().ToString("N")).ToList();
 
+    /// <summary>True once nothing has been heard for so long that the player must be gone.</summary>
+    public bool IsAbandoned(long now) =>
+        now - _last > (!_playing ? 12 * 60 * Minute : _reportsProgress ? 10 * Minute : Remaining + (10 * Minute));
+
+    private long Remaining => Item.DurationMs is long duration ? Math.Max(0, duration - _position) : 10 * Minute;
+
     /// <param name="position">Where the player is now, or null if it did not say.</param>
     public void Advance(long now, long? position, bool playing)
     {
         if (_playing && now > _last)
         {
             var elapsed = now - _last;
+            if (position is null && elapsed > (_reportsProgress ? Minute : Remaining + Minute))
+            {
+                // The player went away at some point nobody knows, so only what it reported counts.
+                return;
+            }
+
             // Less progress than time means it stalled. More, or going back, means a seek.
             if (position - _position is long moved and >= 0 && moved < elapsed)
             {
                 elapsed = moved;
             }
 
-            if (Item.DurationMs is long duration)
-            {
-                elapsed = Math.Min(elapsed, Math.Max(0, duration - _position));
-            }
-
-            PlayedMs += elapsed;
+            PlayedMs += Math.Min(elapsed, Remaining);
         }
 
         _last = Math.Max(_last, now);
+        _reportsProgress |= position > _position;
         _position = position ?? _position;
         _playing = playing;
     }

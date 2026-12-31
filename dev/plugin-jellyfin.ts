@@ -108,5 +108,15 @@ await eventually(async () => {
   assert.ok(played.some((ms) => ms > 20_000), `measured ${played}`);
 }, 180);
 step("a play cut off by a crash is not lost");
-assert.equal((await listens()).length, before + 8);
+
+const live = items.find((i) => i.Name === "Slow Tide (Live)");
+await report(live, "", 0);
+await Bun.sleep(3000);
+await report(live, "/Progress", 3);
+await Bun.sleep(65_000); // The app was closed without a word.
+await report(snow, "", 0);
+await report(snow, "/Stopped", 0);
+await eventually(async () => near((await find(live.Name))[0]?.playedMs, 3000));
+step("an app that goes away counts only for what it played");
+assert.equal((await listens()).length, before + 10);
 step("nothing was sent twice");

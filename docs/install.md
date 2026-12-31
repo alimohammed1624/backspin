@@ -32,7 +32,7 @@ Your history is in the `backspin` volume. Include it in your backups.
 Past scrobbles are sent too, a page at a time.
 
 If your music is poorly tagged, turn on **Report Real Path** for the player named
-`backspin` in Navidrome's player settings. Songs can then also be matched by file.
+`backspin []` in Navidrome's player settings. Songs can then also be matched by file.
 
 ## 3. The Jellyfin plugin
 

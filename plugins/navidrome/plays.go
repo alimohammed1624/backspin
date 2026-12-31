@@ -18,6 +18,8 @@ const (
 	historyPrefix = "history:"
 	batchSize     = 200
 	staleAfterMs  = 2 * 60 * 60 * 1000
+	pausedAfterMs = 12 * 60 * 60 * 1000
+	reopenPrefix  = "reopen:"
 )
 
 type item struct {
@@ -137,29 +139,45 @@ type session struct {
 	LastAt    int64  `json:"last"`
 	Position  int64  `json:"pos"`
 	PlayedMs  int64  `json:"played"`
+	// Moved is set once the player has reported a position further on.
+	Moved bool `json:"moved"`
 }
 
+// lateBy is how long after a track should have ended the next sign of life may come.
+const lateBy = 60_000
+
 // advance adds the time that passed since the last report, if it was playing.
+// A negative position means the player did not say where it was.
 func (s *session) advance(now, position int64, rate float64) {
+	if rate <= 0 {
+		rate = 1
+	}
 	if s.Playing && now > s.LastAt {
 		elapsed := now - s.LastAt
-		if rate <= 0 {
-			rate = 1
+		remaining := int64(10 * 60 * 1000)
+		if s.Item.DurationMs > 0 {
+			remaining = max(0, int64(float64(s.Item.DurationMs-s.Position)/rate))
+		}
+		if position < 0 && elapsed > remaining+lateBy {
+			// The player went away at some point nobody knows, so only what it reported counts.
+			return
 		}
 		// Less progress than time means it stalled. More, or going back, means a seek.
 		if moved := int64(float64(position-s.Position) / rate); position >= 0 && moved >= 0 && moved < elapsed {
 			elapsed = moved
 		}
-		if s.Item.DurationMs > 0 {
-			elapsed = min(elapsed, max(0, int64(float64(s.Item.DurationMs-s.Position)/rate)))
-		}
-		s.PlayedMs += elapsed
+		s.PlayedMs += min(elapsed, remaining)
 	}
 	s.LastAt = max(s.LastAt, now)
 	if position >= 0 {
+		s.Moved = s.Moved || position > s.Position
 		s.Position = position
 	}
 }
+
+// measured reports whether the player ever showed that time was passing. Older
+// players only announce a track. Their scrobble says more than such a session.
+func (s *session) measured() bool { return s.Moved || s.PlayedMs > 0 }
 
 func trackSession(r scrobbler.PlaybackReportRequest) error {
 	userKey, err := resolveUser(r.Username)
@@ -178,7 +196,17 @@ func trackSession(r scrobbler.PlaybackReportRequest) error {
 		return err
 	}
 
-	restarted := active && r.State == "starting" && s.PlayedMs > 0 && r.PositionMs < s.Position
+	begins := r.State == "starting" || r.State == "playing"
+	restarted := active && begins && (r.State == "starting" && s.PlayedMs > 0 && r.PositionMs < s.Position ||
+		// An older player announces a repeat in the same way as the first play.
+		!s.measured() && r.PositionMs == 0 && now-s.LastAt >= 30_000)
+	if active && s.Item.ID == r.Track.ID && r.State == "expired" {
+		// Navidrome gave up waiting. That says nothing about how long it played.
+		if !s.Playing {
+			return nil // Paused, and may still go on.
+		}
+		return closeSession(at, s)
+	}
 	if active && (s.Item.ID != r.Track.ID || restarted) {
 		// The player moved on without saying it stopped.
 		s.advance(now, -1, 1)
@@ -187,13 +215,13 @@ func trackSession(r scrobbler.PlaybackReportRequest) error {
 		}
 		active = false
 	}
-	ended := r.State == "stopped" || r.State == "expired"
+	ended := r.State == "stopped"
 	if ended && r.PositionMs == 0 {
 		// Some players report 0 when they stop, wherever they were.
 		r.PositionMs = -1
 	}
 	if !active {
-		if ended {
+		if !begins {
 			return nil
 		}
 		details, err := lookUp(r.Username, r.Track.ID)
@@ -208,11 +236,19 @@ func trackSession(r scrobbler.PlaybackReportRequest) error {
 	} else {
 		s.advance(now, r.PositionMs, r.PlaybackRate)
 	}
-	s.Playing = r.State == "playing" || r.State == "starting"
+	s.Playing = begins
 	if ended {
 		return finish(at, s)
 	}
 	return save(at, s)
+}
+
+// closeSession ends a play whose player went away, at its last sign of life.
+func closeSession(at string, s session) error {
+	if !s.measured() {
+		return host.KVStoreDelete(at)
+	}
+	return finish(at, s)
 }
 
 // finish puts the play in the outbox before trying to send it.
@@ -246,8 +282,15 @@ func closeStaleSessions() {
 	}
 	for _, at := range keys {
 		var s session
-		if found, err := load(at, &s); err == nil && found && time.Now().UnixMilli()-s.LastAt > staleAfterMs {
-			if err := finish(at, s); err != nil {
+		if found, err := load(at, &s); err != nil || !found {
+			continue
+		}
+		limit := int64(staleAfterMs)
+		if !s.Playing {
+			limit = pausedAfterMs
+		}
+		if time.Now().UnixMilli()-s.LastAt > limit {
+			if err := closeSession(at, s); err != nil {
 				warn("could not close an old play: %v", err)
 			}
 		}
@@ -315,14 +358,34 @@ const recheckAfterMs = 24 * 60 * 60 * 1000
 
 // reopenHistory makes the next sync start no later than this scrobble. Offline
 // players submit old scrobbles, which would otherwise be behind the sync point.
+// It leaves a note instead of changing the sync point, because a sync may be
+// running right now and would write its own over it.
 func reopenHistory(userKey string, timestamp int64) error {
-	var h history
-	found, err := load(historyPrefix+userKey, &h)
-	if err != nil || !found || timestamp > h.From {
+	id, err := newKey()
+	if err != nil {
 		return err
 	}
-	h.From, h.Sent = timestamp, nil
-	return save(historyPrefix+userKey, h)
+	return save(reopenPrefix+userKey+":"+id, timestamp)
+}
+
+// applyReopens moves the sync point back for every note, and returns the notes to remove once that is saved.
+func applyReopens(userKey string, h *history) ([]string, error) {
+	notes, err := host.KVStoreList(reopenPrefix + userKey + ":")
+	if err != nil {
+		return nil, err
+	}
+	for _, note := range notes {
+		var timestamp int64
+		if found, err := load(note, &timestamp); err != nil {
+			return nil, err
+		} else if found && timestamp <= h.From {
+			if timestamp < h.From {
+				h.Sent = nil
+			}
+			h.From = timestamp
+		}
+	}
+	return notes, nil
 }
 
 func syncHistory(name, userKey string, deadline time.Time) error {
@@ -330,6 +393,20 @@ func syncHistory(name, userKey string, deadline time.Time) error {
 	var h history
 	if _, err := load(at, &h); err != nil {
 		return err
+	}
+	notes, err := applyReopens(userKey, &h)
+	if err != nil {
+		return err
+	}
+	if len(notes) > 0 {
+		if err := save(at, h); err != nil {
+			return err
+		}
+		for _, note := range notes {
+			if err := host.KVStoreDelete(note); err != nil {
+				return err
+			}
+		}
 	}
 	now := time.Now().UnixMilli()
 	if h.CheckedAt > 0 && now-h.CheckedAt > recheckAfterMs {

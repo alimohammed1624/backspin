@@ -18,7 +18,9 @@ export interface ImportReport {
 
 const EARLIEST = Date.UTC(2000, 0, 1);
 const DAY_MS = 86_400_000;
-const MAX_UNPACKED_BYTES = 1024 * 1024 * 1024;
+const MAX_UNPACKED_BYTES = 512 * 1024 * 1024;
+/** Spotify splits its export into files of about 12 MB. Reading JSON takes many times its size in memory. */
+const MAX_JSON_BYTES = 40 * 1024 * 1024;
 /** Playback Reporting writes its row about this long after the start. */
 const REPORTING_DELAY_MS = 20_000;
 /** Servers describe their own tracks better than an export does, so any other description wins. */
@@ -50,7 +52,7 @@ function spotifyFiles(data: Uint8Array, name: string): { name: string; rows: unk
         filter: (file) => {
           if (!/\.json$/i.test(file.name) || /(^|\/)(__MACOSX\/|\._)/.test(file.name)) return false;
           size += file.originalSize;
-          if (size > MAX_UNPACKED_BYTES) throw new Invalid("This ZIP is too large once unpacked");
+          if (size > MAX_UNPACKED_BYTES || file.originalSize > MAX_JSON_BYTES) throw new Invalid("This ZIP is too large once unpacked");
           return true;
         },
       });
@@ -59,6 +61,7 @@ function spotifyFiles(data: Uint8Array, name: string): { name: string; rows: unk
       throw new Invalid("This ZIP file is damaged");
     }
   }
+  if (Object.values(files).some((f) => f.length > MAX_JSON_BYTES)) throw new Invalid("This file is too large to be from Spotify");
   const result: { name: string; rows: unknown[] }[] = [];
   for (const [name, bytes] of Object.entries(files)) {
     let value: unknown;
@@ -172,6 +175,9 @@ export function importPlaybackReporting(db: Database, account: Account, data: Ui
   const plays: PlayInput[] = [];
   const mine = account.user_id!.replaceAll("-", "").toLowerCase();
   try {
+    // Only a plain table. A view could be made to run forever.
+    const table = upload.query<{ sql: string }, []>("SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'PlaybackActivity'").get();
+    if (!table || /\b(?:generated|virtual)\b/i.test(table.sql)) throw new Invalid("This is not a playback_reporting.db file");
     const rows = upload
       .query<ReportingRow, []>(
         "SELECT DateCreated, UserId, ItemId, ItemType, ItemName, ClientName, DeviceName, PlayDuration FROM PlaybackActivity",

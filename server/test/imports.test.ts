@@ -84,6 +84,12 @@ test("Playback Reporting: local time, own music only, odd lengths", () => {
   expect(() => importPlaybackReporting(db, account, new Database(":memory:").serialize(), "UTC")).toThrow();
 });
 
+test("a view posing as the table is refused, not run", () => {
+  const trap = new Database(":memory:");
+  trap.run("CREATE VIEW PlaybackActivity AS WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n) SELECT x DateCreated, x UserId, x ItemId, x ItemType, x ItemName, x ClientName, x DeviceName, x PlayDuration FROM n");
+  expect(() => importPlaybackReporting(db, account, trap.serialize(), "UTC")).toThrow("not a playback_reporting.db");
+});
+
 test("a live play and its Playback Reporting row are one listen, and good tags are kept", () => {
   const start = Date.UTC(2026, 6, 1, 10);
   const dashed = ITEM.replace(/^(.{8})(.{4})(.{4})(.{4})/, "$1-$2-$3-$4-");

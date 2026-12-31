@@ -1,3 +1,4 @@
+using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.Audio;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Session;
@@ -18,6 +19,12 @@ public sealed class PlayRecorder(ISessionManager sessions, Outbox outbox, ILogge
         {
             lock (_active)
             {
+                foreach (var (key, listening) in _active.Where(pair => pair.Value.IsAbandoned(Now())).ToList())
+                {
+                    _active.Remove(key);
+                    outbox.Add(listening.Finish());
+                }
+
                 return _active.Values.SelectMany(listening => listening.Finish()).ToList();
             }
         };
@@ -103,7 +110,8 @@ public sealed class PlayRecorder(ISessionManager sessions, Outbox outbox, ILogge
 
     private void Handle(PlaybackProgressEventArgs e, Action<string, Audio, long> action)
     {
-        if (e.Item is not Audio audio || e.Users.Count == 0 || (e.Session?.Id ?? e.DeviceId) is not { } key)
+        // Audiobooks are a kind of Audio to Jellyfin.
+        if (e.Item is not Audio audio || audio is AudioBook || e.Users.Count == 0 || (e.Session?.Id ?? e.DeviceId) is not { } key)
         {
             return;
         }

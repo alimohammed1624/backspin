@@ -94,6 +94,18 @@ await $`docker start ${values.name}-backspin-1`.quiet();
 await eventually(async () => assert.equal((await sam.listens()).length, 4));
 step("plays made while backspin was down arrive afterwards, and so do old offline ones");
 
+// Older players announce a track and scrobble it, and never say where they are.
+const intro = songs.find((s) => s.title === "Intro" && s.duration < 45);
+await sam.subsonic("scrobble", { id: intro.id, submission: "false" });
+await Bun.sleep(42_000);
+await sam.scrobble(intro.id, now() - 42_000);
+await Bun.sleep(70_000); // Navidrome gives up on the session, and the next sync runs.
+await eventually(async () => {
+  const plays = (await sam.listens()).filter((l) => l.title === "Intro");
+  assert.deepEqual(plays.map((l) => l.counted), [true]);
+});
+step("a full play from an older player counts once");
+
 // The first alex signs in, is renamed, and someone new takes the name and plays.
 await alex.signIn();
 await eventually(async () => assert.deepEqual((await alex.listens()).map((l) => l.title), ["Ferry Song"]));
