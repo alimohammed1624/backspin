@@ -118,7 +118,13 @@ async function setUpJellyfin() {
   if (!folders.length) {
     await send(
       `${jellyfin}/Library/VirtualFolders?name=Music&collectionType=music&paths=${encodeURIComponent("/media/music")}&refreshLibrary=true`,
-      { LibraryOptions: { EnableInternetProviders: false } }, auth,
+      {
+        LibraryOptions: {
+          EnableInternetProviders: false,
+          // Made-up music must not be looked up anywhere.
+          TypeOptions: ["MusicArtist", "MusicAlbum", "Audio"].map((Type) => ({ Type, MetadataFetchers: [], ImageFetchers: [] })),
+        },
+      }, auth,
     );
   }
   // Items are listed before their tags and length have been read.

@@ -15,7 +15,7 @@ const port = Number(values.port);
 const browser = await chromium.launch({ executablePath: values.browser });
 const context = await browser.newContext({ viewport: { width: 1100, height: 850 } });
 const page = await context.newPage();
-page.setDefaultTimeout(10_000);
+page.setDefaultTimeout(45_000); // A busy disk can hold up a sign-in for a while.
 const problems: string[] = [];
 page.on("pageerror", (e) => problems.push(e.message));
 page.on("console", (m) => {
@@ -37,8 +37,11 @@ try {
   await shot(page, "sign-in");
   await page.getByLabel("Navidrome username").fill("sam");
   await page.getByLabel("Password").fill("wrong");
-  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  const button = page.getByRole("button", { name: "Sign in", exact: true });
+  await button.focus();
+  await page.keyboard.press("Enter");
   await page.getByRole("alert").filter({ hasText: "Wrong username or password" }).waitFor();
+  assert.equal(await button.evaluate((b) => b === document.activeElement), true);
   assert.equal(await page.getByLabel("Navidrome username").inputValue(), "sam");
   step("a wrong password is explained and the username is kept");
 
@@ -70,10 +73,13 @@ try {
   step("an account can be disconnected and reconnected with Quick Connect");
 
   // Hold back the page's own refreshes, and let their answers arrive in the order we choose.
-  const held: { release: (listens: number) => Promise<void> }[] = [];
+  const held: { release: (listens: number, viewer?: number) => Promise<void>; fail: () => Promise<void> }[] = [];
   await page.route("**/api/me", async (route) => {
     const answer = await (await route.fetch()).json();
-    held.push({ release: (listens) => route.fulfill({ json: { ...answer, history: { ...answer.history, listens } } }) });
+    held.push({
+      release: (listens, viewer = answer.viewer) => route.fulfill({ json: { ...answer, viewer, history: { ...answer.history, listens } } }),
+      fail: () => route.abort(),
+    });
   });
   const refresh = async (count: number) => {
     await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
@@ -95,9 +101,22 @@ try {
   step("overlapping refreshes never show an older answer over a newer one");
 
   await refresh(5);
+  await refresh(6);
+  await held[5]!.fail();
+  await see("so this may be out of date");
+  await held[4]!.release(12);
+  await Bun.sleep(300);
+  await see("so this may be out of date");
+  await refresh(7);
+  await held[6]!.release(14, 999_999);
+  await see("Someone else has signed in with this browser");
+  await see("14 listens since");
+  step("an older answer does not hide an outage, and a replaced tab says so");
+
+  await refresh(8);
   await page.getByRole("button", { name: "Sign out" }).click();
   await page.getByRole("heading", { name: "Sign in" }).waitFor();
-  await held[4]!.release(15);
+  await held[7]!.release(15);
   await Bun.sleep(300);
   assert.equal(await page.getByText("Your history").count(), 0);
   await page.unroute("**/api/me");

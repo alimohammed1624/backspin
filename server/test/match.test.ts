@@ -245,6 +245,37 @@ test("a track placed by its file is not called uncertain", () => {
   );
 });
 
+test("a title naming another version is never overruled by a path", () => {
+  const path = "Band/Album/1.mp3";
+  expectGroups([item({ title: "Drift", path }), item({ source: "jellyfin", title: "Drift (Live)", path: `/m/${path}` })], [[0], [1]]);
+});
+
+test("missing halves of two descriptions still meet", () => {
+  for (const [a, b] of [[{ album: null }, { duration_ms: null }], [{ duration_ms: null }, { album: null }]]) {
+    expectGroups([item(a!), item({ source: "jellyfin", ...b })], [[0, 1]]);
+  }
+});
+
+test("vague copies of several possible tracks are not joined with each other", () => {
+  const vague = { title: "Dawn", album: null, duration_ms: null };
+  expectGroups(
+    [item({ title: "Dawn", artist: "Band; Ann" }), item({ source: "jellyfin", title: "Dawn", artist: "Band; Bob" }), item(vague), item({ ...vague, source: "jellyfin" })],
+    [[0], [1], [2], [3]], [2, 3],
+  );
+});
+
+test("an intro in a generic folder needs the same album", () => {
+  const intro = { title: "Intro", duration_ms: null };
+  expectGroups([item({ ...intro, album: "One", path: "/a/One/CD1/Disc/01.flac" }), item({ ...intro, source: "jellyfin", album: "Two", path: "/b/Two/CD1/Disc/01.flac" })], [[0], [1]]);
+});
+
+test("thousands of tracks with the same tags stay quick", () => {
+  const items = Array.from({ length: 8000 }, (_, n) => item({ title: "Allegro", artist: n % 3 ? "Mozart" : `Mozart; Player ${n % 30}`, album: `Works ${n}` }));
+  const began = performance.now();
+  cluster(items);
+  expect(performance.now() - began).toBeLessThan(1500);
+});
+
 test("generic titles without an album match nothing by tags", () => {
   expectGroups([item({ title: "Intro", album: null }), item({ title: "Intro", album: null, source: "jellyfin" })], [[0], [1]]);
 });
@@ -266,7 +297,7 @@ test("a stale title on one server does not pull in the song it names", () => {
 test("two items in doubt do not settle each other", () => {
   const vague = { album: null, duration_ms: null };
   expectGroups([item({ duration_ms: 120_000 }), item({ album: "Two", duration_ms: 180_000 }), item(vague), item({ ...vague, source: "jellyfin" })],
-    [[0], [1], [2, 3]], [2, 3]);
+    [[0], [1], [2], [3]], [2, 3]);
 });
 
 test("generic titles need the same album, and sharps are not punctuation", () => {

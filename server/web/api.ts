@@ -30,7 +30,10 @@ export const setViewer = (me: Me | null) => void (viewer = me ? String(me.viewer
 export async function api<T>(path: string, body?: unknown): Promise<T> {
   let response: Response;
   try {
-    response = await fetch(`/api/${path}`, body === undefined ? {} : {
+    // Signing in waits for a music server, which has a while to answer.
+    const signal = AbortSignal.timeout(body === undefined ? 15_000 : 60_000);
+    response = await fetch(`/api/${path}`, body === undefined ? { signal } : {
+      signal,
       method: "POST", headers: { "Content-Type": "application/json", "X-Backspin-Viewer": viewer }, body: JSON.stringify(body),
     });
   } catch {

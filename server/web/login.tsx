@@ -19,7 +19,13 @@ export function Login({ setup, servers, link = false, onDone, onSignedOut }: Pro
   const [quick, setQuick] = useState<{ id: string; code: string } | null>(null);
 
   const codeBox = useRef<HTMLDivElement>(null);
+  const firstField = useRef<HTMLInputElement>(null);
   useEffect(() => codeBox.current?.focus(), [quick]);
+  const usePassword = () => {
+    setQuick(null);
+    // Once the form is back on the page.
+    setTimeout(() => firstField.current?.focus());
+  };
 
   const fail = (e: unknown) => {
     if (e instanceof ApiError && e.signedOut && onSignedOut) onSignedOut(e);
@@ -75,6 +81,8 @@ export function Login({ setup, servers, link = false, onDone, onSignedOut }: Pro
 
   const submit = (event: Event) => {
     event.preventDefault();
+    // Not disabled, because a disabled button loses the keyboard focus.
+    if (busy) return;
     void run(async () => done(await api<Me>(link ? "link" : "login", { server, username, password })));
   };
 
@@ -94,19 +102,19 @@ export function Login({ setup, servers, link = false, onDone, onSignedOut }: Pro
         <div ref={codeBox} tabIndex={-1} role="status">
           <p class="soft">In Jellyfin, open Quick Connect from your user menu and enter:</p>
           <p class="code">{quick.code}</p>
-          <button type="button" onClick={() => setQuick(null)}>Use a password instead</button>
+          <button type="button" onClick={usePassword}>Use a password instead</button>
         </div>
       ) : (
         <form onSubmit={submit}>
           <label>
             {serverName[server]} username
-            <input value={username} onInput={(e) => setUsername(e.currentTarget.value)} autocomplete="username" autocapitalize="none" required />
+            <input ref={firstField} value={username} onInput={(e) => setUsername(e.currentTarget.value)} autocomplete="username" autocapitalize="none" required />
           </label>
           <label>
             Password
             <input type="password" value={password} onInput={(e) => setPassword(e.currentTarget.value)} autocomplete="current-password" />
           </label>
-          <button class="main" disabled={busy}>{busy ? "Checking…" : link ? "Connect" : "Sign in"}</button>
+          <button class="main" aria-disabled={busy}>{busy ? "Checking…" : link ? "Connect" : "Sign in"}</button>
           {server === "jellyfin" && setup.quickConnect && (
             <button type="button" disabled={busy} onClick={() => run(async () => setQuick(await api("quick-connect", {})))}>
               Use Quick Connect

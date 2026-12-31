@@ -1,4 +1,4 @@
-import { albumVersion, artistKey, creditWords, isGenericTitle, normalize, titleKey, UNKNOWN_TITLE } from "./normalize.ts";
+import { albumVersion, artistKey, creditWords, isGenericTitle, normalize, titleKey, titleVersion, UNKNOWN_TITLE } from "./normalize.ts";
 
 export interface Item {
   id: number;
@@ -93,6 +93,9 @@ export function matchKeys(item: Item): string[] {
 }
 
 const isSubset = (a: Set<string>, b: Set<string>) => [...a].every((word) => b.has(word));
+
+/** One set of names per different credit. Thousands of tracks can share a few of them. */
+const distinctCredits = (items: Item[]) => [...new Set(items.map(creditWords))];
 
 /** True unless two of these each name someone the other does not. */
 function creditsAgree(credits: Set<string>[]): boolean {
@@ -200,9 +203,10 @@ class Matcher {
       if (span > Math.max(DURATION_TOLERANCE_MS, ...spans)) return false;
     }
     if (!credits) return true;
+    if (creditsAgree(distinctCredits(items))) return true;
     // Compared one by one: the names of a whole group together would hide who contradicts whom.
     // What a stronger rule has already joined is left alone.
-    const names = already.map((g) => [...new Map(g.map((i) => [[...creditWords(i)].sort().join(" "), creditWords(i)])).values()]);
+    const names = [...new Map(already.map(distinctCredits).map((sets) => [sets.map((s) => [...s].sort().join(" ")).sort().join("|"), sets])).values()];
     return names.every((mine, n) => names.slice(n + 1).every((theirs) => mine.every((a) => theirs.every((b) => creditsAgree([a, b])))));
   }
 
@@ -312,7 +316,6 @@ class Matcher {
     });
     for (const same of untimed.values()) {
       for (const list of this.byCredits(same)) {
-        result.push(list);
         const first = list[0]!;
         const song = songKey(first)!;
         const words = new Set(list.flatMap((i) => [...creditWords(i)]));
@@ -322,10 +325,12 @@ class Matcher {
         ].filter((c) => creditsAgree([words, creditWords(c)]));
         const version = albumVersion(first.album);
         const sameAlbum = fits.filter((c) => first.album && normalize(c.album ?? "") === normalize(first.album));
-        const pool = sameAlbum.length ? sameAlbum : fits.filter((c) => version === null || albumVersion(c.album) === version);
+        const pool = sameAlbum.length ? sameAlbum : fits.filter((c) => version === null || (albumVersion(c.album) ?? version) === version);
         const roots = new Set(pool.map((c) => this.groups.find(c.id)));
         if (roots.size === 1) result.push([...list, ...pool]);
-        else if (roots.size > 1) for (const i of list) this.doubt(i);
+        // Two items that each could be one of several tracks may well be different ones.
+        else if (roots.size === 0 || first.album) result.push(list);
+        if (roots.size > 1) for (const i of list) this.doubt(i);
       }
     }
     return result;
@@ -343,11 +348,11 @@ class Matcher {
 
   /** Splits by who performs, so "Composer; Pianist A" and "Composer; Pianist B" stay apart. */
   private byCredits(items: Item[]): Item[][] {
-    const words = new Map(items.map((i) => [i, creditWords(i)]));
-    if (creditsAgree([...words.values()])) return [items];
-    const fullest = [...words.values()].filter((set) => ![...words.values()].some((other) => other.size > set.size && isSubset(set, other)));
+    const credits = distinctCredits(items);
+    if (creditsAgree(credits)) return [items];
+    const fullest = credits.filter((set) => !credits.some((other) => other.size > set.size && isSubset(set, other)));
     const lists = groupBy(items, (i) => {
-      const fits = new Set(fullest.filter((set) => isSubset(words.get(i)!, set)).map((set) => JSON.stringify([...set].sort())));
+      const fits = new Set(fullest.filter((set) => isSubset(creditWords(i), set)).map((set) => JSON.stringify([...set].sort())));
       if (fits.size > 1) this.doubt(i);
       return JSON.stringify([...fits].sort());
     });
@@ -370,11 +375,14 @@ function runsByDuration(items: Item[]): { run: Item[]; clear: boolean }[] {
 function sameFile(a: Item, b: Item, strong: boolean): boolean {
   const lengths = a.duration_ms !== null && b.duration_ms !== null;
   if (lengths && Math.abs(a.duration_ms! - b.duration_ms!) > SAME_FILE_TOLERANCE_MS) return false;
+  const titled = a.title !== UNKNOWN_TITLE && b.title !== UNKNOWN_TITLE;
+  if (titled && titleVersion(a.title) !== titleVersion(b.title)) return false;
   // By words, because one server may write "A & B" where the other lists A and B.
   const [x, y] = [creditWords(a), creditWords(b)];
   if (!creditsAgree([x, y])) return false;
   if (artistKey(a.artist) !== null && artistKey(b.artist) !== null) {
-    if (a.title !== UNKNOWN_TITLE && titleKey(a.title) === titleKey(b.title)) return true;
+    const albums = !isGenericTitle(a.title) || (a.album !== null && normalize(a.album) === normalize(b.album ?? ""));
+    if (titled && albums && titleKey(a.title) === titleKey(b.title)) return true;
   }
   // The tags are missing, wrong, or not read yet on one server. Then the path has to carry the match.
   const unread = [a, b].some((i) => artistKey(i.artist) === null && i.duration_ms === null);

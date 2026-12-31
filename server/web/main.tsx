@@ -35,6 +35,8 @@ function App() {
   const [setup, setSetup] = useState<Setup | null>(null);
   const [me, showMe] = useState<Me | null>(null);
   const [stale, setStale] = useState(false);
+  // Someone else signed in from another tab. This one can no longer change anything.
+  const [replaced, setReplaced] = useState(false);
   const setMe = (next: Me | null) => {
     setStale(false);
     setViewer(next);
@@ -45,6 +47,7 @@ function App() {
   const order = useRef({ asked: 0, shown: 0, page: 0 });
   const newPage = (next: Me | null) => {
     order.current.page++;
+    setReplaced(false);
     setMe(next);
   };
   const ask = async (question: () => Promise<Me>): Promise<void> => {
@@ -54,9 +57,11 @@ function App() {
       const answer = await question();
       if (!current()) return;
       order.current.shown = turn;
-      setMe(answer);
+      if (me && answer.viewer !== me.viewer) setReplaced(true);
+      else setMe(answer);
     } catch (e) {
       if (!current()) return;
+      order.current.shown = turn;
       if (e instanceof ApiError && e.signedOut) newPage(null);
       throw e;
     }
@@ -97,11 +102,7 @@ function App() {
     if (!signedIn) return;
     const refresh = () => {
       if (document.visibilityState !== "visible") return;
-      ask(async () => {
-        const next = await api<Me>("me");
-        // Leave the page alone if someone else has signed in. Its next action will say so.
-        return next.viewer === me.viewer ? next : me;
-      }).then(() => setError((shown) => (shown === UNREACHABLE ? "" : shown)), (e) => {
+      ask(() => api<Me>("me")).then(() => setError((shown) => (shown === UNREACHABLE ? "" : shown)), (e) => {
         if (e instanceof ApiError && e.signedOut) setError(e.message);
         else setStale(true);
       });
@@ -166,6 +167,11 @@ function App() {
         <button onClick={signOut}>Sign out</button>
       </header>
       {error && <p class="error" role="alert">{error}</p>}
+      {replaced && (
+        <p class="error" role="alert">
+          Someone else has signed in with this browser. <button onClick={() => location.reload()}>Reload</button>
+        </p>
+      )}
       {stale && <p class="soft" role="status">backspin cannot be reached, so this may be out of date.</p>}
       <History history={me.history} />
       <section>

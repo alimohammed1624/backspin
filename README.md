@@ -4,7 +4,7 @@ Your listening history from Jellyfin and Navidrome in one place, turned into a
 rewind for any dates you choose. Later, your queue will follow you between
 devices too.
 
-> **Status: planning.** There is nothing to install yet.
+> **Status: early development.** There is no release to install yet.
 
 ## What it will do
 

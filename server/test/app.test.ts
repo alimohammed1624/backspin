@@ -262,7 +262,7 @@ test("a bad track length never costs the play", async () => {
   const lengths = [-1, 0, 9e12, "3:20", null, {}];
   const { body } = await send("navidrome", lengths.map((durationMs, n) => live({ id: `d${n}`, item: { ...item, id: `d${n}`, durationMs } })));
   expect([body.added, body.rejected]).toEqual([6, []]);
-  const odd = await send("navidrome", [live({ id: "odd", item: { id: "odd", title: 7, artist: ["A"], album: {}, mbid: 5 } })]);
+  const odd = await send("navidrome", [live({ id: "odd", item: { id: "odd", title: 7, artist: ["A"], album: {}, mbid: 5, path: 12 } })]);
   expect(odd.body.added).toBe(1);
   expect((await send("navidrome", [{ ...live({ id: "half" }), startedAt: undefined, reportedAt: T }])).body.rejected).toHaveLength(1);
 });

@@ -120,7 +120,7 @@ Rules that hold throughout:
 - Titles and artists are compared without case, accents, punctuation, guest
   credits or remaster labels. An unknown artist never matches by tags.
 - **Versions stay apart.** Words such as "live" or "remix" stay part of a title.
-  An album named as live, acoustic, remixed or similar is a version of its own,
+  This holds even when the file path agrees. An album named as live, acoustic, remixed or similar is a version of its own,
   so two concerts are two recordings.
 - **Performers stay apart.** If two tracks each credit someone the other does
   not, as artist, album artist or guest, they are different. Two pianists playing
@@ -135,7 +135,8 @@ Rules that hold throughout:
 - **No bridging.** Tracks that contradict each other are never joined through a
   third one. Tracks with different MusicBrainz recording IDs are never joined.
 - If several tracks fit equally well, none is chosen and the track is counted as
-  uncertain. Tracks that match nothing are kept, so they still count.
+  uncertain. Two such tracks are not joined with each other either, unless they
+  name the same album. Tracks that match nothing are kept, so they still count.
 - The result never depends on the order in which data arrived.
 
 A track is described by its newest report, judged by when that description was

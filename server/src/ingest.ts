@@ -79,7 +79,7 @@ function optionalMs(from: Fields, key: string): number | null {
 function optionalTime(from: Fields, key: string, now: number): number | null {
   const value = optionalMs(from, key);
   if (value !== null && (value < EARLIEST || value > now + DAY_MS)) {
-    throw new Invalid(`${key} must be a time in milliseconds between 2000 and today`);
+    throw new Invalid(`${key} must be a time in milliseconds, from 2000 to at most a day from now`);
   }
   return value;
 }
@@ -101,7 +101,7 @@ export function parseItem(value: unknown): ItemInput {
     album: optionalText(item, "album"),
     // An impossible length is ignored like any other bad tag: the play itself is still good.
     durationMs: duration !== null && duration > 0 && duration <= DAY_MS ? duration : null,
-    path: exactText(item, "path"),
+    path: typeof item.path === "string" && item.path.length <= 4096 ? item.path.toWellFormed() || null : null,
     // Badly tagged IDs are ignored: the play itself is still good.
     mbid: UUID.test(mbid) ? mbid : null,
     isrc: ISRC.test(isrc) ? isrc : null,
@@ -129,7 +129,8 @@ function parsePlay(value: unknown, server: ServerKind, now: number) {
   const played = optionalMs(play, "playedMs");
   if (played !== null && played > MAX_PLAYED_MS) throw new Invalid("playedMs is longer than a week");
   if (played !== null && played < 0) throw new Invalid("playedMs is negative");
-  const playedMs = played;
+  // Navidrome's history does not say how long a song played.
+  const playedMs = play.feed === "live" ? played : null;
 
   const time = (key: string) => optionalTime(play, key, now);
   const [started, ended, reported] = [time("startedAt"), time("endedAt"), time("reportedAt")];

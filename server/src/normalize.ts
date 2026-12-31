@@ -76,6 +76,10 @@ export const creditWords = (i: { artist: string; album_artist: string | null; ti
 const ALTERNATE =
   /\b(?:live|(?:in|en) concert|en (?:vivo|directo)|ao vivo|unplugged|acoustic|orchestral|a ?cappella|remix(?:es|ed)?|mixes|edits?|extended|dub|mono|demos?|instrumentals?|karaoke|sessions?)\b/;
 
+/** Words in a title that name another version of the song, such as "live". */
+export const titleVersion = remember((title: string) =>
+  [...new Set(titleKey(title).match(new RegExp(ALTERNATE.source, "g")) ?? [])].sort().join(" "));
+
 /**
  * Which version of its songs an album stands for. Ordinary albums share one
  * answer. Live, remix and similar albums each have their own, because two
