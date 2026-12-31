@@ -44,12 +44,15 @@ async function call(path: string, { body, cookie, headers = {} }: { body?: unkno
 }
 const login = async (server: string, username: string, password: string) =>
   (await call("login", { body: { server, username, password } })).cookie;
+const users = (list: Record<string, string>) =>
+  call("plugin/users", { body: { users: Object.entries(list).map(([name, key]) => ({ name, key })) }, headers: { Authorization: `Bearer ${tokens.navidrome}` } });
+const titles = async (cookie: string) => (await call("listens", { cookie })).body.listens.map((l: any) => l.title);
 const send = (server: keyof typeof tokens, plays: unknown[]) =>
   call("plugin/plays", { body: { plays }, headers: { Authorization: `Bearer ${tokens[server]}` } });
 
 const T = Date.UTC(2026, 5, 1);
 const item = { id: "s1", title: "Song", artist: "Band", album: "Album", durationMs: 200_000, path: "Band/Album/1.flac" };
-const live = (over: object = {}) => ({ feed: "live", id: "p1", user: { name: "sam" }, item, startedAt: T, playedMs: 200_000, ...over });
+const live = (over: object = {}) => ({ feed: "live", id: "p1", user: { key: "k-sam" }, item, startedAt: T, playedMs: 200_000, ...over });
 const jellyfin = (over: object = {}) => ({
   feed: "live", id: "jp1", user: { id: "j-sam", name: "sam" },
   item: { ...item, id: "x9", path: "/music/Band/Album/1.flac" }, startedAt: T + 1000, playedMs: 150_000, ...over,
@@ -58,8 +61,18 @@ const jellyfin = (over: object = {}) => ({
 test("plays sent before the first sign-in belong to that user, and repeats change nothing", async () => {
   expect((await send("navidrome", [live()])).body).toEqual({ added: 1, known: 0, rejected: [] });
   expect((await send("navidrome", [live()])).body).toEqual({ added: 0, known: 1, rejected: [] });
+  await users({ sam: "k-sam" });
   const cookie = await login("navidrome", "sam", "pw");
   expect((await call("me", { cookie })).body.history.listens).toBe(1);
+});
+
+test("signing in before the plugin runs connects its plays later", async () => {
+  const cookie = await login("navidrome", "sam", "pw");
+  expect((await call("me", { cookie })).body.accounts).toEqual([{ server: "navidrome", username: "sam", current: true, waiting: true }]);
+  await send("navidrome", [live()]);
+  await users({ sam: "k-sam" });
+  const { body } = await call("me", { cookie });
+  expect([body.history.listens, body.accounts[0].waiting]).toEqual([1, false]);
 });
 
 test("one bad play does not block the others", async () => {
@@ -69,6 +82,7 @@ test("one bad play does not block the others", async () => {
 });
 
 test("linking merges the same play once, and unlinking restores both histories", async () => {
+  await users({ sam: "k-sam" });
   await send("navidrome", [live()]);
   await send("jellyfin", [jellyfin()]);
   const cookie = await login("navidrome", "sam", "pw");
@@ -83,6 +97,7 @@ test("linking merges the same play once, and unlinking restores both histories",
 });
 
 test("signing in as someone else never links accounts", async () => {
+  await users({ sam: "k-sam" });
   await send("navidrome", [live()]);
   const cookie = await login("navidrome", "sam", "pw");
   const other = await call("login", { cookie, body: { server: "jellyfin", username: "guest", password: "jelly" } });
@@ -100,26 +115,77 @@ test("a person cannot hold two accounts on one server", async () => {
   expect((await call("link", { cookie: alex, body })).status).toBe(409);
 });
 
-test("a renamed user keeps their history, and a reused name starts fresh", async () => {
-  await send("navidrome", [live()]);
-  await login("navidrome", "sam", "pw");
-  await send("navidrome", [live({ id: "p2", startedAt: T + 1e7, user: { name: "samira" } })]);
+test("names passing between Navidrome users never carry history with them", async () => {
+  const song = (id: string, key: string, title: string) => live({ id, user: { key }, item: { ...item, id, title }, startedAt: T + Number(id) * 1e7 });
+  await send("navidrome", [song("1", "k1", "First Sam")]);
+  await users({ sam: "k1" });
+  const first = await login("navidrome", "sam", "pw");
+  // Sam is renamed, and someone else becomes sam and plays before signing in.
   navidromeUsers.samira = { id: "n1", password: "pw" };
   navidromeUsers.sam = { id: "n9", password: "pw" };
-  const renamed = await login("navidrome", "samira", "pw");
-  expect((await call("me", { cookie: renamed })).body.history.listens).toBe(2);
-  const fresh = await login("navidrome", "sam", "pw");
-  expect((await call("me", { cookie: fresh })).body.history.listens).toBe(0);
+  await users({ samira: "k1", sam: "k2" });
+  await send("navidrome", [song("2", "k2", "Second Sam"), song("3", "k1", "First Sam Again")]);
+  expect(await titles(first)).toEqual(["First Sam Again", "First Sam"]);
+  expect((await call("me", { cookie: first })).body.accounts[0].username).toBe("samira");
+  expect(await titles(await login("navidrome", "sam", "pw"))).toEqual(["Second Sam"]);
 });
 
-test("better tags arriving later regroup existing listens", async () => {
-  await send("navidrome", [live({ item: { ...item, path: null, durationMs: null, title: "Track 1" } })]);
-  await send("jellyfin", [jellyfin()]);
-  const cookie = await login("navidrome", "sam", "pw");
-  const linked = await call("link", { cookie, body: { server: "jellyfin", username: "sam", password: "jelly" } });
-  expect(linked.body.history.listens).toBe(2);
+test("a name reused before its first owner ever signed in stays separate", async () => {
   await send("navidrome", [live()]);
+  await users({ sam: "k-sam" });
+  await users({ samira: "k-sam", sam: "k2" });
+  expect(await titles(await login("navidrome", "sam", "pw"))).toEqual([]);
+  navidromeUsers.samira = { id: "n1", password: "pw" };
+  navidromeUsers.sam = { id: "n9", password: "pw" };
+  expect((await send("navidrome", [live({ user: { name: "sam" } })])).body.rejected).toHaveLength(1);
+});
+
+test("a disconnected account's own sessions follow it, and new plays stay private", async () => {
+  await send("navidrome", [live()]);
+  await users({ sam: "k-sam" });
+  const main = await login("navidrome", "sam", "pw");
+  await call("link", { cookie: main, body: { server: "jellyfin", username: "sam", password: "jelly" } });
+  const other = await login("jellyfin", "sam", "jelly");
+  expect(await titles(other)).toEqual(["Song"]);
+  expect((await call("unlink", { cookie: main, body: { server: "navidrome" } })).status).toBe(409);
+  await call("unlink", { cookie: main, body: { server: "jellyfin" } });
+  await send("navidrome", [live({ id: "p2", startedAt: T + 1e7 })]);
+  expect(await titles(other)).toEqual([]);
+  expect(await titles(main)).toHaveLength(2);
+});
+
+test("a Jellyfin ID is the same user and track with or without dashes", async () => {
+  const [plain, dashed] = ["3c420392774e42adaf4365ec0e4ff01e", "3C420392-774E-42AD-AF43-65EC0E4FF01E"];
+  await send("jellyfin", [jellyfin({ user: { id: dashed }, item: { ...item, id: dashed } }),
+    jellyfin({ id: "jp2", startedAt: T + 1e7, user: { id: plain }, item: { ...item, id: plain } })]);
+  expect((await send("jellyfin", [jellyfin({ user: { id: plain }, item: { ...item, id: plain } })])).body.known).toBe(1);
+});
+
+test("the newest description wins, whatever order plays arrive in", async () => {
+  const old = live({ item: { ...item, title: "Sogn", mbid: "11111111-1111-4111-8111-111111111111" } });
+  const fixed = live({ id: "p2", startedAt: T + 1e7 });
+  await users({ sam: "k-sam" });
+  for (const order of [[old, fixed, old], [fixed, old]]) {
+    for (const play of order) await send("navidrome", [play]);
+    const cookie = await login("navidrome", "sam", "pw");
+    expect(await titles(cookie)).toEqual(["Song", "Song"]);
+  }
+});
+
+test("a track length learnt from someone else's play updates earlier plays", async () => {
+  await users({ sam: "k-sam" });
+  await send("navidrome", [live({ playedMs: 20_000, item: { ...item, durationMs: null } })]);
+  const cookie = await login("navidrome", "sam", "pw");
+  expect((await call("me", { cookie })).body.history.listens).toBe(0);
+  await send("navidrome", [live({ id: "p2", user: { key: "k-alex" }, startedAt: T + 1e7, item: { ...item, durationMs: 40_000 } })]);
   expect((await call("me", { cookie })).body.history.listens).toBe(1);
+});
+
+test("impossible times are refused", async () => {
+  const { body } = await send("navidrome", [
+    live({ startedAt: undefined, endedAt: T, playedMs: 1e15 }), live({ playedMs: 1e300 }), live({ endedAt: T - 1 }), live({ id: "\ud800" }),
+  ]);
+  expect(body.rejected).toHaveLength(4);
 });
 
 test("access is refused without the right credentials", async () => {
@@ -128,6 +194,10 @@ test("access is refused without the right credentials", async () => {
   expect((await call("plugin/plays", { body: { plays: [] } })).status).toBe(401);
   expect((await call("login", { body: { server: "navidrome", username: "sam", password: "no" } })).status).toBe(401);
   expect((await call("logout", { body: {}, headers: { "Sec-Fetch-Site": "cross-site" } })).status).toBe(403);
-  for (let i = 0; i < 9; i++) await call("login", { body: { server: "navidrome", username: "sam", password: "no" } });
+  for (let i = 0; i < 10; i++) await call("login", { body: { server: "navidrome", username: "sam", password: "no" } });
   expect((await call("login", { body: { server: "navidrome", username: "SAM", password: "pw" } })).status).toBe(429);
+  // Another caller is not locked out by someone guessing.
+  const elsewhere = new Request("http://x/api/login", { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ server: "navidrome", username: "sam", password: "pw" }) });
+  expect((await handle(elsewhere, "10.0.0.2")).status).toBe(200);
 });

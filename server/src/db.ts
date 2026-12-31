@@ -9,16 +9,31 @@ const MIGRATIONS = [
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     person_id INTEGER NOT NULL REFERENCES persons(id),
     server TEXT NOT NULL,
+    -- Null while only the plugin has mentioned this user.
     user_id TEXT,
-    username TEXT COLLATE NOCASE,
+    username TEXT,
+    -- Until then, a plugin key reported under this username may be attached.
+    claim_until INTEGER NOT NULL DEFAULT 0,
     UNIQUE (server, user_id)
   );
-  CREATE INDEX accounts_name ON accounts(server, username);
   CREATE INDEX accounts_person ON accounts(person_id);
 
+  -- Navidrome hides user IDs from plugins, so its plugin makes a key per user.
+  -- name is the username it last reported for that key, null once the key is gone.
+  CREATE TABLE plugin_keys (
+    server TEXT NOT NULL,
+    key TEXT NOT NULL,
+    account_id INTEGER REFERENCES accounts(id),
+    name TEXT COLLATE NOCASE,
+    seen_at INTEGER NOT NULL,
+    PRIMARY KEY (server, key)
+  );
+  CREATE INDEX plugin_keys_account ON plugin_keys(account_id);
+
+  -- A session belongs to the account that signed in, and follows it when accounts are disconnected.
   CREATE TABLE sessions (
     token_hash TEXT PRIMARY KEY,
-    person_id INTEGER NOT NULL REFERENCES persons(id),
+    account_id INTEGER NOT NULL REFERENCES accounts(id),
     expires_at INTEGER NOT NULL
   );
 
@@ -35,6 +50,8 @@ const MIGRATIONS = [
     path TEXT,
     mbid TEXT,
     isrc TEXT,
+    -- When this description was true. A newer one replaces it, whatever order they arrive in.
+    described_at INTEGER NOT NULL,
     track_id INTEGER,
     uncertain INTEGER NOT NULL DEFAULT 0,
     UNIQUE (source, external_id)
@@ -52,6 +69,7 @@ const MIGRATIONS = [
     source_id TEXT NOT NULL,
     start_lo INTEGER NOT NULL,
     start_hi INTEGER NOT NULL,
+    ended_at INTEGER,
     played_ms INTEGER,
     client TEXT,
     device TEXT,
@@ -76,6 +94,7 @@ const MIGRATIONS = [
   );
   CREATE INDEX listens_person_time ON listens(person_id, started_at);
   CREATE INDEX listens_person_track ON listens(person_id, track_id);
+  CREATE INDEX listens_track ON listens(track_id);
   `,
 ];
 

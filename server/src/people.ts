@@ -8,52 +8,106 @@ export interface Account {
   server: ServerKind;
   user_id: string | null;
   username: string | null;
+  claim_until: number;
 }
 
 export class LinkConflict extends Error {}
+
+/** A username counts as current if the plugin reported it this recently. */
+const FRESH_MS = 2 * 60_000;
+/** How long after a sign-in the plugin may still attach its key by username. */
+const CLAIM_MS = 86_400_000;
 
 function newPerson(db: Database): number {
   return Number(db.query("INSERT INTO persons (created_at) VALUES (?)").run(Date.now()).lastInsertRowid);
 }
 
-/**
- * Finds or creates the account a server is talking about. Navidrome callbacks
- * give only a username, so an account can exist before its user ID is known.
- */
-export function resolveAccount(db: Database, server: ServerKind, user: { id: string | null; name: string | null }): Account {
-  const byId = db.query<Account, [string, string]>("SELECT * FROM accounts WHERE server = ? AND user_id = ?");
-  const byName = db.query<Account, [string, string]>("SELECT * FROM accounts WHERE server = ? AND username = ?");
-  const named = user.name === null ? null : byName.get(server, user.name);
-  if (user.id === null) {
-    if (named) return named;
-  } else {
-    const known = byId.get(server, user.id);
-    if (known) {
-      if (user.name !== null && known.username !== user.name) {
-        // Renamed. Plays may already have arrived under the new name.
-        if (named && named.id !== known.id) {
-          if (named.user_id === null) absorbAccount(db, named, known);
-          else db.query("UPDATE accounts SET username = NULL WHERE id = ?").run(named.id);
-        }
-        db.query("UPDATE accounts SET username = ? WHERE id = ?").run(user.name, known.id);
-      }
-      return byId.get(server, user.id)!;
-    }
-    if (named?.user_id === null) {
-      db.query("UPDATE accounts SET user_id = ? WHERE id = ?").run(user.id, named.id);
-      return byId.get(server, user.id)!;
-    }
-    // The name now belongs to a different user.
-    if (named) db.query("UPDATE accounts SET username = NULL WHERE id = ?").run(named.id);
-  }
+const accountById = (db: Database, id: number) => db.query<Account, [number]>("SELECT * FROM accounts WHERE id = ?").get(id)!;
+
+function newAccount(db: Database, server: ServerKind, userId: string | null, username: string | null): Account {
   const { lastInsertRowid } = db
     .query("INSERT INTO accounts (person_id, server, user_id, username) VALUES (?, ?, ?, ?)")
-    .run(newPerson(db), server, user.id, user.name);
-  return db.query<Account, [number]>("SELECT * FROM accounts WHERE id = ?").get(Number(lastInsertRowid))!;
+    .run(newPerson(db), server, userId, username);
+  return accountById(db, Number(lastInsertRowid));
+}
+
+function accountByUserId(db: Database, server: ServerKind, userId: string, username: string | null): Account {
+  const known = db.query<Account, [string, string]>("SELECT * FROM accounts WHERE server = ? AND user_id = ?").get(server, userId);
+  if (!known) return newAccount(db, server, userId, username);
+  if (username !== null && username !== known.username) {
+    db.query("UPDATE accounts SET username = ? WHERE id = ?").run(username, known.id);
+  }
+  return known;
+}
+
+export type PluginUser = { id: string; name: string | null } | { key: string };
+
+/** The account a play belongs to. A username is never enough: it can be reused by someone else. */
+export function accountForPlay(db: Database, server: ServerKind, user: PluginUser): Account {
+  if ("id" in user) return accountByUserId(db, server, user.id, user.name);
+  const known = db
+    .query<{ account_id: number | null }, [string, string]>("SELECT account_id FROM plugin_keys WHERE server = ? AND key = ?")
+    .get(server, user.key);
+  if (known?.account_id) return accountById(db, known.account_id);
+  const account = newAccount(db, server, null, null);
+  db.query(
+    `INSERT INTO plugin_keys (server, key, account_id, seen_at) VALUES (?1, ?2, ?3, 0)
+     ON CONFLICT (server, key) DO UPDATE SET account_id = ?3`,
+  ).run(server, user.key, account.id);
+  return account;
+}
+
+/** Records which username each key has right now, and attaches keys to people who signed in recently. */
+export function updatePluginUsers(db: Database, server: ServerKind, users: { key: string; name: string }[]) {
+  const now = Date.now();
+  db.query("UPDATE plugin_keys SET name = NULL WHERE server = ?").run(server);
+  const save = db.query(
+    `INSERT INTO plugin_keys (server, key, name, seen_at) VALUES (?1, ?2, ?3, ?4)
+     ON CONFLICT (server, key) DO UPDATE SET name = ?3, seen_at = ?4`,
+  );
+  for (const { key, name } of users) save.run(server, key, name, now);
+  db.query(
+    `UPDATE accounts SET username = k.name FROM plugin_keys k
+     WHERE k.account_id = accounts.id AND k.server = ? AND k.name IS NOT NULL AND accounts.username IS NOT k.name`,
+  ).run(server);
+  const waiting = db.query<Account, [string, number]>("SELECT * FROM accounts WHERE server = ? AND claim_until > ?").all(server, now);
+  for (const account of waiting) claimKey(db, account);
+}
+
+/** Attaches the key that currently carries this account's username, unless someone else has proved it is theirs. */
+function claimKey(db: Database, account: Account) {
+  const match = db
+    .query<{ key: string; account_id: number | null }, [string, string | null, number]>(
+      "SELECT key, account_id FROM plugin_keys WHERE server = ? AND name = ? AND seen_at > ?",
+    )
+    .get(account.server, account.username, Date.now() - FRESH_MS);
+  if (!match) return;
+  if (match.account_id !== account.id) {
+    const holder = match.account_id === null ? null : accountById(db, match.account_id);
+    if (holder && holder.user_id !== null) return;
+    db.query("UPDATE plugin_keys SET account_id = ? WHERE server = ? AND key = ?").run(account.id, account.server, match.key);
+    if (holder) absorbAccount(db, holder, account);
+  }
+  db.query("UPDATE accounts SET claim_until = 0 WHERE id = ?").run(account.id);
+}
+
+/** The account that just proved its login. */
+export function accountForLogin(db: Database, server: ServerKind, user: { id: string; name: string }): Account {
+  const account = accountByUserId(db, server, user.id, user.name);
+  if (server === "navidrome") {
+    db.query("UPDATE accounts SET claim_until = ? WHERE id = ?").run(Date.now() + CLAIM_MS, account.id);
+    claimKey(db, accountById(db, account.id));
+  }
+  return accountById(db, account.id);
 }
 
 export function accountsOf(db: Database, personId: number): Account[] {
   return db.query<Account, [number]>("SELECT * FROM accounts WHERE person_id = ? ORDER BY server").all(personId);
+}
+
+/** True while no plugin key is attached, so plays cannot be recognised yet. */
+export function awaitsPlugin(db: Database, account: Account): boolean {
+  return account.server === "navidrome" && !db.query("SELECT 1 FROM plugin_keys WHERE account_id = ?").get(account.id);
 }
 
 function tracksWhere(db: Database, column: "person_id" | "account_id", id: number): number[] {
@@ -65,27 +119,25 @@ function tracksWhere(db: Database, column: "person_id" | "account_id", id: numbe
     .map((r) => r.t);
 }
 
+/** Merges an account that only the plugin knew into the one that signed in. */
 function absorbAccount(db: Database, from: Account, into: Account) {
   const tracks = tracksWhere(db, "account_id", from.id);
+  db.query("UPDATE plugin_keys SET account_id = ? WHERE account_id = ?").run(into.id, from.id);
   db.query("UPDATE OR IGNORE observations SET account_id = ?1, person_id = ?2, scope = ?3 WHERE account_id = ?4").run(
     into.id, into.person_id, `account:${into.id}`, from.id,
   );
   db.query("DELETE FROM observations WHERE account_id = ?").run(from.id);
   db.query("DELETE FROM accounts WHERE id = ?").run(from.id);
   rebuildListens(db, into.person_id, tracks);
-  if (from.person_id !== into.person_id) {
-    rebuildListens(db, from.person_id, tracks);
-    removeIfEmpty(db, from.person_id);
-  }
+  rebuildListens(db, from.person_id, tracks);
+  removeIfEmpty(db, from.person_id);
 }
 
 function removeIfEmpty(db: Database, personId: number) {
   const used = db
     .query("SELECT 1 FROM accounts WHERE person_id = ?1 UNION ALL SELECT 1 FROM observations WHERE person_id = ?1 LIMIT 1")
     .get(personId);
-  if (used) return;
-  db.query("DELETE FROM sessions WHERE person_id = ?").run(personId);
-  db.query("DELETE FROM persons WHERE id = ?").run(personId);
+  if (!used) db.query("DELETE FROM persons WHERE id = ?").run(personId);
 }
 
 /** Moves everything the account's person owns to `personId`. The caller has checked both logins. */

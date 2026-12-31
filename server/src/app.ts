@@ -2,13 +2,13 @@ import type { Database } from "bun:sqlite";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { join, normalize as normalizePath } from "node:path";
 import type { Config, ServerKind } from "./config.ts";
-import { ingest, Invalid } from "./ingest.ts";
+import { ingest, ingestUsers, Invalid, plainGuid } from "./ingest.ts";
 import { type Identity, LoginFailed, Logins } from "./logins.ts";
-import { accountsOf, linkAccount, LinkConflict, resolveAccount, unlinkAccount } from "./people.ts";
+import { type Account, accountForLogin, accountsOf, awaitsPlugin, linkAccount, LinkConflict, unlinkAccount } from "./people.ts";
 
 const COOKIE = "backspin_session";
 const SESSION_MS = 90 * 86_400_000;
-const ATTEMPTS = 10;
+const MAX_ATTEMPTS = 10;
 const ATTEMPT_WINDOW_MS = 5 * 60_000;
 const MAX_INGEST_BYTES = 8 * 1024 * 1024;
 const MAX_FORM_BYTES = 16 * 1024;
@@ -16,6 +16,12 @@ const MAX_FORM_BYTES = 16 * 1024;
 class HttpError extends Error {
   constructor(readonly status: number, message: string) {
     super(message);
+  }
+}
+
+class SignedOut extends HttpError {
+  constructor() {
+    super(401, "Your session has ended. Sign in again");
   }
 }
 
@@ -48,6 +54,7 @@ async function readJson(request: Request, limit: number): Promise<any> {
 
 export function createApp(config: Config, db: Database) {
   const logins = new Logins(config);
+  /** Failed sign-ins and new Quick Connect codes, counted per caller. */
   const attempts = new Map<string, { count: number; resets: number }>();
   const tokens = (Object.keys(config.servers) as ServerKind[]).map((kind) => ({
     kind, hash: sha256(config.servers[kind]!.token),
@@ -56,20 +63,16 @@ export function createApp(config: Config, db: Database) {
   const sessionToken = (request: Request) =>
     request.headers.get("Cookie")?.match(new RegExp(`(?:^|;\\s*)${COOKIE}=([\\w-]+)`))?.[1];
 
-  function currentPerson(request: Request): number | null {
+  /** The account that signed in. Its person decides which history is visible. */
+  function requireAccount(request: Request): Account {
     const token = sessionToken(request);
-    if (!token) return null;
-    return (
-      db
-        .query<{ person_id: number }, [string, number]>("SELECT person_id FROM sessions WHERE token_hash = ? AND expires_at > ?")
-        .get(sha256(token).toString("hex"), Date.now())?.person_id ?? null
-    );
-  }
-
-  function requirePerson(request: Request): number {
-    const person = currentPerson(request);
-    if (person === null) throw new HttpError(401, "Sign in first");
-    return person;
+    const account = token && db
+      .query<Account, [string, number]>(
+        "SELECT a.* FROM sessions s JOIN accounts a ON a.id = s.account_id WHERE s.token_hash = ? AND s.expires_at > ?",
+      )
+      .get(sha256(token).toString("hex"), Date.now());
+    if (!account) throw new SignedOut();
+    return account;
   }
 
   const cookie = (value: string, maxAge: number) =>
@@ -80,46 +83,47 @@ export function createApp(config: Config, db: Database) {
     if (token) db.query("DELETE FROM sessions WHERE token_hash = ?").run(sha256(token).toString("hex"));
   }
 
-  function limitAttempts(key: string) {
+  function countAttempt(key: string) {
     const now = Date.now();
     for (const [k, a] of attempts) if (a.resets < now) attempts.delete(k);
     const entry = attempts.get(key) ?? { count: 0, resets: now + ATTEMPT_WINDOW_MS };
-    if (++entry.count > ATTEMPTS) throw new HttpError(429, "Too many attempts. Wait a few minutes and try again");
+    if (++entry.count > MAX_ATTEMPTS) throw new HttpError(429, "Too many attempts. Wait a few minutes and try again");
     attempts.set(key, entry);
   }
 
-  /** With `linkTo`, adds the account to that person. Otherwise starts a session as the account's person. */
-  function completeLogin(request: Request, server: ServerKind, who: Identity, linkTo: number | null): Response {
-    const personId = db
+  /** With `linkTo`, adds the account to that person. Otherwise starts a session for the account. */
+  function completeLogin(request: Request, server: ServerKind, who: Identity, linkTo: Account | null): Response {
+    const account = db
       .transaction(() => {
-        const account = resolveAccount(db, server, who);
-        if (linkTo === null) return account.person_id;
-        linkAccount(db, linkTo, account);
-        return linkTo;
+        const found = accountForLogin(db, server, server === "jellyfin" ? { ...who, id: plainGuid(who.id) } : who);
+        if (linkTo) linkAccount(db, linkTo.person_id, found);
+        return found;
       })
       .immediate();
-    if (linkTo !== null) return json(describe(personId));
+    if (linkTo) return json(describe(linkTo));
     endSession(request);
     db.query("DELETE FROM sessions WHERE expires_at < ?").run(Date.now());
     const token = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url");
-    db.query("INSERT INTO sessions VALUES (?, ?, ?)").run(sha256(token).toString("hex"), personId, Date.now() + SESSION_MS);
-    return json(describe(personId), 200, { "Set-Cookie": cookie(token, SESSION_MS / 1000) });
+    db.query("INSERT INTO sessions VALUES (?, ?, ?)").run(sha256(token).toString("hex"), account.id, Date.now() + SESSION_MS);
+    return json(describe(account), 200, { "Set-Cookie": cookie(token, SESSION_MS / 1000) });
   }
 
-  function describe(personId: number) {
+  function describe(viewer: Account) {
     const totals = db
       .query<{ listens: number; skips: number; first: number | null; last: number | null; estimated: number }, [number]>(
         `SELECT coalesce(sum(counted), 0) listens, coalesce(sum(1 - counted), 0) skips, min(started_at) first,
            max(started_at) last, coalesce(sum(estimated AND counted), 0) estimated FROM listens WHERE person_id = ?`,
       )
-      .get(personId)!;
+      .get(viewer.person_id)!;
     const { n: uncertain } = db
       .query<{ n: number }, [number]>(
         `SELECT count(DISTINCT i.id) n FROM observations o JOIN items i ON i.id = o.item_id WHERE o.person_id = ? AND i.uncertain`,
       )
-      .get(personId)!;
+      .get(viewer.person_id)!;
     return {
-      accounts: accountsOf(db, personId).map((a) => ({ server: a.server, username: a.username })),
+      accounts: accountsOf(db, viewer.person_id).map((a) => ({
+        server: a.server, username: a.username, current: a.id === viewer.id, waiting: awaitsPlugin(db, a),
+      })),
       history: { ...totals, uncertain },
     };
   }
@@ -137,7 +141,7 @@ export function createApp(config: Config, db: Database) {
   }
 
   function listens(request: Request, url: URL): Response {
-    const person = requirePerson(request);
+    const person = requireAccount(request).person_id;
     const number = (key: string, fallback: number) => {
       const raw = url.searchParams.get(key);
       const value = raw === null || raw === "" ? fallback : Number(raw);
@@ -159,12 +163,16 @@ export function createApp(config: Config, db: Database) {
     });
   }
 
-  async function api(request: Request, url: URL): Promise<Response> {
+  async function api(request: Request, url: URL, caller: string): Promise<Response> {
     const route = `${request.method} ${url.pathname}`;
     if (route === "GET /api/health") return json({ ok: true });
     if (route === "POST /api/plugin/plays") {
       const server = pluginServer(request);
       return json(ingest(db, server, await readJson(request, MAX_INGEST_BYTES)));
+    }
+    if (route === "POST /api/plugin/users") {
+      ingestUsers(db, pluginServer(request), await readJson(request, MAX_INGEST_BYTES));
+      return json({ ok: true });
     }
 
     // Browser routes. A page on another site must not be able to act for the viewer.
@@ -175,27 +183,30 @@ export function createApp(config: Config, db: Database) {
       case "GET /api/setup":
         return json({ servers: Object.keys(config.servers), quickConnect: await logins.quickConnectEnabled() });
       case "GET /api/me":
-        return json(describe(requirePerson(request)));
+        return json(describe(requireAccount(request)));
       case "GET /api/listens":
         return listens(request, url);
       case "POST /api/login":
       case "POST /api/link": {
-        const linkTo = route.endsWith("/link") ? requirePerson(request) : null;
+        const linkTo = route.endsWith("/link") ? requireAccount(request) : null;
         const body = await readJson(request, MAX_FORM_BYTES);
         const server = serverOf(body?.server);
         const { username, password } = body;
         if (typeof username !== "string" || !username.trim() || typeof password !== "string") {
           throw new HttpError(400, "Enter a username and password");
         }
-        limitAttempts(`${server}:${username.trim().toLowerCase()}`);
-        return completeLogin(request, server, await logins.password(server, username.trim(), password), linkTo);
+        const key = JSON.stringify([caller, server, username.trim().toLowerCase()]);
+        countAttempt(key);
+        const who = await logins.password(server, username.trim(), password);
+        attempts.delete(key);
+        return completeLogin(request, server, who, linkTo);
       }
       case "POST /api/quick-connect":
-        limitAttempts("quick-connect");
+        countAttempt(JSON.stringify([caller, "quick-connect"]));
         return json(await logins.startQuickConnect());
       case "POST /api/quick-connect/finish": {
         const body = await readJson(request, MAX_FORM_BYTES);
-        const linkTo = body?.link === true ? requirePerson(request) : null;
+        const linkTo = body?.link === true ? requireAccount(request) : null;
         const who = await logins.finishQuickConnect(String(body?.id));
         return who ? completeLogin(request, "jellyfin", who, linkTo) : json({ waiting: true }, 202);
       }
@@ -203,11 +214,12 @@ export function createApp(config: Config, db: Database) {
         endSession(request);
         return json({ ok: true }, 200, { "Set-Cookie": cookie("", 0) });
       case "POST /api/unlink": {
-        const person = requirePerson(request);
+        const viewer = requireAccount(request);
         const server = serverOf((await readJson(request, MAX_FORM_BYTES))?.server);
-        const done = db.transaction(() => unlinkAccount(db, person, server)).immediate();
-        if (!done) throw new HttpError(409, "Only a second connected account can be disconnected");
-        return json(describe(person));
+        if (server === viewer.server) throw new HttpError(409, "You are signed in with this account. Sign out instead");
+        const done = db.transaction(() => unlinkAccount(db, viewer.person_id, server)).immediate();
+        if (!done) throw new HttpError(409, "This account is not connected");
+        return json(describe(viewer));
       }
     }
     throw new HttpError(404, "Not found");
@@ -229,14 +241,16 @@ export function createApp(config: Config, db: Database) {
       });
     }
     if (/\.\w+$/.test(path)) throw new HttpError(404, "Not found");
+    if (path !== "/") return new Response(null, { status: 302, headers: { Location: "/" } });
     return new Response(Bun.file(join(config.webDir, "index.html")), { headers: { ...PAGE_HEADERS, "Cache-Control": "no-cache" } });
   }
 
-  return async function handle(request: Request): Promise<Response> {
+  return async function handle(request: Request, caller = ""): Promise<Response> {
     const url = new URL(request.url);
     try {
-      return await (url.pathname.startsWith("/api/") ? api(request, url) : page(request, url));
+      return await (url.pathname.startsWith("/api/") ? api(request, url, caller) : page(request, url));
     } catch (error) {
+      if (error instanceof SignedOut) return json({ error: error.message, signedOut: true }, 401);
       if (error instanceof HttpError || error instanceof LoginFailed) return json({ error: error.message }, error.status);
       if (error instanceof Invalid) return json({ error: error.message }, 400);
       if (error instanceof LinkConflict) return json({ error: error.message }, 409);

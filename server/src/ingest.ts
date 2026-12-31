@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite";
 import type { ServerKind } from "./config.ts";
 import { rebuildListens, rematch } from "./listens.ts";
-import { resolveAccount } from "./people.ts";
+import { accountForPlay, type PluginUser, updatePluginUsers } from "./people.ts";
 
 export interface ItemInput {
   id: string;
@@ -21,6 +21,9 @@ export interface PlayInput {
   item: ItemInput;
   startLo: number;
   startHi: number;
+  endedAt: number | null;
+  /** When the track's description was true. */
+  describedAt: number;
   playedMs: number | null;
   client: string | null;
   device: string | null;
@@ -32,6 +35,7 @@ type Fields = Record<string, unknown>;
 
 const EARLIEST = Date.UTC(2000, 0, 1);
 const DAY_MS = 86_400_000;
+const MAX_PLAYED_MS = 7 * DAY_MS;
 const UNKNOWN_DURATION_MS = 10 * 60_000;
 const MAX_TEXT = 1000;
 export const MAX_PLAYS = 1000;
@@ -54,6 +58,7 @@ function exactText(from: Fields, key: string): string | null {
   if (value === undefined || value === null || value === "") return null;
   if (typeof value !== "string") throw new Invalid(`${key} must be text`);
   if (value.length > 4096) throw new Invalid(`${key} is too long`);
+  if (!value.isWellFormed()) throw new Invalid(`${key} contains broken characters`);
   return value;
 }
 
@@ -99,32 +104,53 @@ export function parseItem(value: unknown): ItemInput {
   };
 }
 
+/** Jellyfin writes the same ID with or without dashes, depending on where it comes from. */
+export const plainGuid = (id: string) =>
+  /^[0-9a-f]{8}-?([0-9a-f]{4}-?){3}[0-9a-f]{12}$/i.test(id) ? id.replaceAll("-", "").toLowerCase() : id;
+
+function parseUser(value: unknown, server: ServerKind): PluginUser {
+  const user = fields(value, "user");
+  // Navidrome gives plugins only a username, which a different person can take over later.
+  if (server === "navidrome") return { key: required(exactText(user, "key"), "user.key") };
+  return { id: plainGuid(required(exactText(user, "id"), "user.id")), name: exactText(user, "name") };
+}
+
 function parsePlay(value: unknown, server: ServerKind, now: number) {
   const play = fields(value, "play");
   if (play.feed !== "live" && play.feed !== "history") throw new Invalid('feed must be "live" or "history"');
   if (play.feed === "history" && server === "jellyfin") throw new Invalid("Jellyfin has no history feed");
-  const user = fields(play.user, "user");
-  const [userId, userName] = [exactText(user, "id"), exactText(user, "name")];
-  if (userId === null && userName === null) throw new Invalid("user needs an id or a name");
+  const user = parseUser(play.user, server);
   const item = parseItem(play.item);
+  if (server === "jellyfin") item.id = plainGuid(item.id);
   const played = optionalMs(play, "playedMs");
+  if (played !== null && played > MAX_PLAYED_MS) throw new Invalid("playedMs is longer than a week");
   const playedMs = played === null ? null : Math.max(0, played);
 
-  const [started, ended, reported] = (["startedAt", "endedAt", "reportedAt"] as const).map((k) => optionalTime(play, k, now));
+  const time = (key: string) => optionalTime(play, key, now);
+  const [started, ended, reported] = [time("startedAt"), time("endedAt"), time("reportedAt")];
   let range: [number, number];
-  if (started != null) range = [started, started];
-  else if (ended != null && playedMs !== null) range = [ended - playedMs, ended - playedMs];
-  // The source does not say whether this is the start or the stop.
-  else if (reported != null) range = [reported - (item.durationMs ?? UNKNOWN_DURATION_MS), reported];
-  else throw new Invalid("Give startedAt, endedAt with playedMs, or reportedAt");
+  let endedAt: number | null = null;
+  if (started !== null) {
+    if (ended !== null && ended < started) throw new Invalid("endedAt is before startedAt");
+    range = [started, started];
+    endedAt = ended ?? (playedMs === null ? null : started + playedMs);
+  } else if (ended !== null && playedMs !== null) {
+    range = [ended - playedMs, ended - playedMs];
+    endedAt = ended;
+  } else if (reported !== null) {
+    // The source does not say whether this is the start or the stop.
+    range = [reported - (item.durationMs ?? UNKNOWN_DURATION_MS), reported];
+  } else throw new Invalid("Give startedAt, endedAt with playedMs, or reportedAt");
+  if (range[0] < EARLIEST - DAY_MS) throw new Invalid("The play would start before 2000");
 
   const parsed: PlayInput = {
     feed: `${server}-${play.feed}`,
     sourceId: required(exactText(play, "id"), "id"),
-    item, startLo: range[0], startHi: range[1], playedMs,
+    item, startLo: range[0], startHi: range[1], endedAt, playedMs,
+    describedAt: Math.min(time("describedAt") ?? endedAt ?? range[1], now),
     client: optionalText(play, "client"), device: optionalText(play, "device"),
   };
-  return { user: { id: userId, name: userName }, play: parsed };
+  return { user, play: parsed };
 }
 
 export interface Owner {
@@ -132,46 +158,55 @@ export interface Owner {
   accountId: number | null;
 }
 
+const describe = (i: ItemInput) => [i.title, i.artist, i.albumArtist, i.album, i.durationMs, i.path, i.mbid, i.isrc] as const;
+
 /** Stores plays and brings listens up to date. Returns which ones were new. */
 export function storePlays(db: Database, source: string, entries: { owner: Owner; play: PlayInput }[]): boolean[] {
-  const findItem = db.query<{ id: number; track_id: number | null }, [string, string]>(
-    "SELECT id, track_id FROM items WHERE source = ? AND external_id = ?",
+  type Known = { id: number; described_at: number } & Record<
+    "title" | "artist" | "album_artist" | "album" | "duration_ms" | "path" | "mbid" | "isrc", string | number | null
+  >;
+  const findItem = db.query<Known, [string, string]>("SELECT * FROM items WHERE source = ? AND external_id = ?");
+  const addItem = db.query(
+    `INSERT INTO items (source, external_id, described_at, title, artist, album_artist, album, duration_ms, path, mbid, isrc)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
-  // A later report may know more than the first one did. Tags the user has since corrected win too.
-  const saveItem = db.query<{ id: number }, (string | number | null)[]>(
-    `INSERT INTO items (source, external_id, title, artist, album_artist, album, duration_ms, path, mbid, isrc)
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
-     ON CONFLICT (source, external_id) DO UPDATE SET
-       title = ?3, artist = ?4, album_artist = coalesce(?5, album_artist), album = coalesce(?6, album),
-       duration_ms = coalesce(?7, duration_ms), path = coalesce(?8, path),
-       mbid = coalesce(?9, mbid), isrc = coalesce(?10, isrc)
-     WHERE title <> ?3 OR artist <> ?4 OR album_artist IS NOT coalesce(?5, album_artist)
-       OR album IS NOT coalesce(?6, album) OR duration_ms IS NOT coalesce(?7, duration_ms)
-       OR path IS NOT coalesce(?8, path) OR mbid IS NOT coalesce(?9, mbid) OR isrc IS NOT coalesce(?10, isrc)
-     RETURNING id`,
+  const describeItem = db.query(
+    `UPDATE items SET described_at = ?, title = ?, artist = ?, album_artist = ?, album = ?, duration_ms = ?, path = ?,
+       mbid = ?, isrc = ? WHERE id = ?`,
   );
   const insert = db.query(
-    `INSERT INTO observations
-       (person_id, account_id, item_id, feed, scope, source_id, start_lo, start_hi, played_ms, client, device, received_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (feed, scope, source_id) DO NOTHING`,
+    `INSERT INTO observations (person_id, account_id, item_id, feed, scope, source_id, start_lo, start_hi, ended_at,
+       played_ms, client, device, received_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (feed, scope, source_id) DO NOTHING`,
   );
   const now = Date.now();
-  let itemsChanged = false;
+  const changedItems = new Set<number>();
   const touched = new Map<number, Set<number>>();
   const added = entries.map(({ owner, play }) => {
-    const i = play.item;
-    const saved = saveItem.get(source, i.id, i.title, i.artist, i.albumArtist, i.album, i.durationMs, i.path, i.mbid, i.isrc);
-    if (saved) itemsChanged = true;
-    const itemId = findItem.get(source, i.id)!.id;
+    const description = describe(play.item);
+    const known = findItem.get(source, play.item.id);
+    const itemId = known?.id ?? Number(addItem.run(source, play.item.id, play.describedAt, ...description).lastInsertRowid);
+    if (!known) changedItems.add(itemId);
     const scope = owner.accountId === null ? `person:${owner.personId}` : `account:${owner.accountId}`;
     const { changes } = insert.run(
       owner.personId, owner.accountId, itemId, play.feed, scope, play.sourceId,
-      play.startLo, play.startHi, play.playedMs, play.client, play.device, now,
+      play.startLo, play.startHi, play.endedAt, play.playedMs, play.client, play.device, now,
     );
-    if (changes) touched.set(owner.personId, (touched.get(owner.personId) ?? new Set()).add(itemId));
-    return changes > 0;
+    // Sending an old play again must not bring back an old description.
+    if (!changes) return false;
+    touched.set(owner.personId, (touched.get(owner.personId) ?? new Set()).add(itemId));
+    if (known && play.describedAt >= known.described_at) {
+      const [next, current] = [JSON.stringify(description), JSON.stringify([
+        known.title, known.artist, known.album_artist, known.album, known.duration_ms, known.path, known.mbid, known.isrc,
+      ])];
+      if (play.describedAt > known.described_at || next > current) {
+        describeItem.run(play.describedAt, ...description, itemId);
+        if (next !== current) changedItems.add(itemId);
+      }
+    }
+    return true;
   });
-  if (itemsChanged) rematch(db);
+  if (changedItems.size) rematch(db, changedItems);
   const trackOf = db.query<{ track_id: number }, [number]>("SELECT track_id FROM items WHERE id = ?");
   for (const [personId, itemIds] of touched) {
     rebuildListens(db, personId, [...itemIds].map((id) => trackOf.get(id)!.track_id));
@@ -203,14 +238,27 @@ export function ingest(db: Database, server: ServerKind, body: unknown): IngestR
   });
   return db
     .transaction(() => {
-      // Resolve every account first: one may be merged into another on the way.
-      for (const { user } of parsed) resolveAccount(db, server, user);
       const entries = parsed.map(({ user, play }) => {
-        const account = resolveAccount(db, server, user);
+        const account = accountForPlay(db, server, user);
         return { owner: { personId: account.person_id, accountId: account.id }, play };
       });
       const added = storePlays(db, server, entries).filter(Boolean).length;
       return { added, known: entries.length - added, rejected };
     })
     .immediate();
+}
+
+/** Takes the full list of users the Navidrome plugin can see right now. */
+export function ingestUsers(db: Database, server: ServerKind, body: unknown) {
+  if (server !== "navidrome") throw new Invalid("Only the Navidrome plugin sends users");
+  const { users } = fields(body, "body");
+  if (!Array.isArray(users)) throw new Invalid("users must be a list");
+  const parsed = users.map((value) => {
+    const user = fields(value, "user");
+    return { key: required(exactText(user, "key"), "key"), name: required(exactText(user, "name"), "name") };
+  });
+  if (new Set(parsed.map((u) => u.key)).size < parsed.length || new Set(parsed.map((u) => u.name.toLowerCase())).size < parsed.length) {
+    throw new Invalid("Each key and name may appear once");
+  }
+  db.transaction(() => updatePluginUsers(db, server, parsed)).immediate();
 }

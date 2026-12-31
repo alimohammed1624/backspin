@@ -37,13 +37,14 @@ assert.equal(items.length, 10);
 const start = Date.UTC(2026, 5, 1, 12);
 const at = (path: string) => start + [...songs].map((s) => s.path).sort().findIndex((p) => path.endsWith(p)) * 600_000;
 const fromNavidrome = songs.map((s) => ({
-  feed: "live", id: `smoke-n-${s.id}`, user: { name: "sam" }, startedAt: at(s.path), playedMs: s.duration * 1000, client: "smoke",
+  feed: "live", id: `smoke-n-${s.id}`, user: { key: "smoke-sam" }, startedAt: at(s.path), playedMs: s.duration * 1000, client: "smoke",
   item: { id: s.id, title: s.title, artist: s.artist, albumArtist: s.albumArtist, album: s.album, durationMs: s.duration * 1000, path: s.path, mbid: s.mbzRecordingID },
 }));
 const fromJellyfin = items.map((i) => ({
   feed: "live", id: `smoke-j-${i.Id}`, user: { id: jelly.User.Id, name: "sam" }, startedAt: at(i.Path) + 2000, playedMs: i.RunTimeTicks / 10_000, client: "smoke",
   item: { id: i.Id, title: i.Name, artist: i.Artists.join("; "), albumArtist: i.AlbumArtist, album: i.Album, durationMs: i.RunTimeTicks / 10_000, path: i.Path, mbid: i.ProviderIds?.MusicBrainzRecording },
 }));
+assert.equal((await request(`${backspin}/api/plugin/users`, { users: [{ key: "smoke-sam", name: "sam" }] }, plugin("navidrome"))).status, 200);
 for (const [server, plays] of [["navidrome", fromNavidrome], ["jellyfin", fromJellyfin]] as const) {
   const { status, body } = await request(`${backspin}/api/plugin/plays`, { plays }, plugin(server));
   assert.equal(status, 200);

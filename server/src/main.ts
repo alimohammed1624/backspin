@@ -14,7 +14,11 @@ try {
 }
 mkdirSync(config.dataDir, { recursive: true });
 const db = openDatabase(join(config.dataDir, "backspin.db"));
-const server = Bun.serve({ port: config.port, idleTimeout: 60, fetch: createApp(config, db) });
+const handle = createApp(config, db);
+const server = Bun.serve({
+  port: config.port, idleTimeout: 60,
+  fetch: (request, bun) => handle(request, bun.requestIP(request)?.address),
+});
 console.log(`backspin is listening on port ${server.port}`);
 
 for (const signal of ["SIGINT", "SIGTERM"] as const) {

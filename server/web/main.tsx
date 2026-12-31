@@ -1,5 +1,5 @@
 import { render } from "preact";
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { api, ApiError, type Me, serverName, type ServerKind, type Setup } from "./api.ts";
 import { Login } from "./login.tsx";
 
@@ -34,6 +34,16 @@ function App() {
   const [setup, setSetup] = useState<Setup | null>(null);
   const [me, setMe] = useState<Me | null>(null);
   const [error, setError] = useState("");
+  const heading = useRef<HTMLHeadingElement>(null);
+  const view = me ? me.accounts.map((a) => a.server).join() : "signed out";
+  const lastView = useRef("");
+
+  // The control that had focus is gone after signing in, signing out or connecting.
+  useEffect(() => {
+    if (!setup) return;
+    if (lastView.current && lastView.current !== view) heading.current?.focus();
+    lastView.current = view;
+  }, [setup, view]);
 
   const load = async () => {
     setError("");
@@ -41,7 +51,7 @@ function App() {
       const [s, m] = await Promise.all([
         api<Setup>("setup"),
         api<Me>("me").catch((e) => {
-          if (e instanceof ApiError && e.status === 401) return null;
+          if (e instanceof ApiError && e.signedOut) return null;
           throw e;
         }),
       ]);
@@ -58,7 +68,7 @@ function App() {
     try {
       setMe(await work());
     } catch (e) {
-      if (e instanceof ApiError && e.status === 401) setMe(null);
+      if (e instanceof ApiError && e.signedOut) setMe(null);
       setError((e as Error).message);
     }
   };
@@ -74,9 +84,9 @@ function App() {
   if (!me) {
     return (
       <>
-        <h1>backspin</h1>
+        <h1 ref={heading} tabIndex={-1}>backspin</h1>
         {error && <p class="error" role="alert">{error}</p>}
-        <Login setup={setup} servers={setup.servers} onDone={setMe} />
+        <Login setup={setup} servers={setup.servers} onDone={(m) => { setError(""); setMe(m); }} />
       </>
     );
   }
@@ -91,7 +101,7 @@ function App() {
   return (
     <>
       <header>
-        <h1>backspin</h1>
+        <h1 ref={heading} tabIndex={-1}>backspin</h1>
         <button onClick={() => act(async () => { await api("logout", {}); return null; })}>Sign out</button>
       </header>
       {error && <p class="error" role="alert">{error}</p>}
@@ -100,12 +110,17 @@ function App() {
         <h2>Connected accounts</h2>
         {me.accounts.map((a) => (
           <div class="row" key={a.server}>
-            <span>{serverName[a.server]}: {a.username ?? "unknown name"}</span>
-            {me.accounts.length > 1 && <button onClick={() => disconnect(a.server)}>Disconnect {serverName[a.server]}</button>}
+            <span>
+              {serverName[a.server]}: {a.username ?? "unknown name"}
+              {a.waiting && (
+                <p class="soft">No plays from {serverName[a.server]} yet. Once its plugin is running, sign in again to connect them.</p>
+              )}
+            </span>
+            {!a.current && <button onClick={() => disconnect(a.server)}>Disconnect {serverName[a.server]}</button>}
           </div>
         ))}
       </section>
-      {available.length > 0 && <Login key={available.join()} setup={setup} servers={available} link onDone={setMe} />}
+      {available.length > 0 && <Login key={available.join()} setup={setup} servers={available} link onDone={setMe} onSignedOut={(e) => { setMe(null); setError(e.message); }} />}
     </>
   );
 }

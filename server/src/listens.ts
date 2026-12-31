@@ -8,6 +8,7 @@ export interface Observation {
   source_id: string;
   start_lo: number;
   start_hi: number;
+  ended_at: number | null;
   played_ms: number | null;
 }
 
@@ -24,13 +25,42 @@ const inTimeOrder = (a: Observation, b: Observation) =>
 
 /** Null when the two cannot be the same play, otherwise how far apart they are. */
 function distance(a: Observation, b: Observation): number | null {
+  const [vague, exact] = a.start_lo < a.start_hi ? [a, b] : [b, a];
+  if (vague.start_lo < vague.start_hi && exact.start_lo === exact.start_hi && exact.ended_at !== null) {
+    // A time that may be the start or the stop fits anywhere within the play, pauses included.
+    const time = vague.start_hi;
+    if (time < exact.start_lo - START_TOLERANCE_MS || time > exact.ended_at + START_TOLERANCE_MS) return null;
+    return Math.min(Math.abs(time - exact.start_lo), Math.abs(time - exact.ended_at));
+  }
   const gap = Math.max(a.start_lo - b.start_hi, b.start_lo - a.start_hi, 0);
   if (gap > START_TOLERANCE_MS) return null;
   return Math.min(Math.abs(a.start_lo - b.start_lo), Math.abs(a.start_hi - b.start_hi));
 }
 
+type Play = Observation[];
+
+/** A play accepts an observation only if every report already in it agrees. */
+function playDistance(play: Play, o: Observation): number | null {
+  for (const member of play) if (distance(member, o) === null) return null;
+  return distance(play[0]!, o);
+}
+
+/** Keeps the pairing tables small. Only months of one track without a break get this large. */
+const MAX_TABLE = 4_000_000;
+
 /** Pairs two time-ordered lists without crossing: most pairs first, then the closest ones. */
-function align(left: Observation[], right: Observation[]): [number, number][] {
+function align(left: Play[], right: Observation[]): [Play, Observation][] {
+  if (!left.length || !right.length) return [];
+  if (left.length * right.length > MAX_TABLE) {
+    const times = [...left.map((p) => p[0]!.start_hi), ...right.map((o) => o.start_hi)].sort((a, b) => a - b);
+    const middle = times[times.length >> 1]!;
+    let i = left.findIndex((p) => p[0]!.start_hi >= middle);
+    let j = right.findIndex((o) => o.start_hi >= middle);
+    if (i < 0) i = left.length;
+    if (j < 0) j = right.length;
+    if (i + j === 0) [i, j] = [left.length >> 1, right.length >> 1];
+    return [...align(left.slice(0, i), right.slice(0, j)), ...align(left.slice(i), right.slice(j))];
+  }
   const width = right.length + 1;
   const pairs = new Int32Array((left.length + 1) * width);
   const cost = new Float64Array(pairs.length);
@@ -42,45 +72,48 @@ function align(left: Observation[], right: Observation[]): [number, number][] {
       const from = better(pairs[across]!, cost[across]!, down) ? across : down;
       pairs[at] = pairs[from]!;
       cost[at] = cost[from]!;
-      const d = distance(left[i]!, right[j]!);
+      const d = playDistance(left[i]!, right[j]!);
       if (d !== null && better(pairs[both]! + 1, cost[both]! + d, at)) {
         pairs[at] = pairs[both]! + 1;
         cost[at] = cost[both]! + d;
       }
     }
   }
-  const result: [number, number][] = [];
+  const result: [Play, Observation][] = [];
   for (let i = 0, j = 0; i < left.length && j < right.length; ) {
     const at = i * width + j;
-    const d = distance(left[i]!, right[j]!);
+    const d = playDistance(left[i]!, right[j]!);
     const both = at + width + 1;
-    if (d !== null && pairs[at] === pairs[both]! + 1 && cost[at] === cost[both]! + d) result.push([i++, j++]);
+    if (d !== null && pairs[at] === pairs[both]! + 1 && cost[at] === cost[both]! + d) result.push([left[i++]!, right[j++]!]);
     else if (pairs[at] === pairs[at + width] && cost[at] === cost[at + width]) i++;
     else j++;
   }
   return result;
 }
 
-/** Splits observations of one track into groups, one group per real play. */
-export function groupPlays(observations: Observation[]): Observation[][] {
-  const result: Observation[][] = [];
+/**
+ * Splits observations of one track into groups, one group per real play. Feeds
+ * are added one at a time, most precise first.
+ */
+export function groupPlays(observations: Observation[]): Play[] {
+  const result: Play[] = [];
   const sorted = [...observations].sort((a, b) => a.start_lo - b.start_lo);
   let nearby: Observation[] = [];
   let reach = -Infinity;
   const finish = () => {
     const feeds = Map.groupBy(nearby, (o) => o.feed);
-    let plays: Observation[][] = [];
+    let plays: Play[] = [];
     for (const feed of [...feeds.keys()].sort((a, b) => rank(a) - rank(b) || compareText(a, b))) {
       const incoming = feeds.get(feed)!.sort(inTimeOrder);
-      const taken = new Set<number>();
-      for (const [i, j] of align(plays.map((p) => p[0]!), incoming)) {
-        plays[i]!.push(incoming[j]!);
-        taken.add(j);
+      const taken = new Set<Observation>();
+      for (const [play, o] of align(plays, incoming)) {
+        play.push(o);
+        taken.add(o);
       }
-      plays = [...plays, ...incoming.filter((_, j) => !taken.has(j)).map((o) => [o])];
+      plays = [...plays, ...incoming.filter((o) => !taken.has(o)).map((o) => [o])];
       plays.sort((a, b) => inTimeOrder(a[0]!, b[0]!));
     }
-    result.push(...plays);
+    for (const play of plays) result.push(play);
   };
   for (const o of sorted) {
     if (nearby.length && o.start_lo > reach + START_TOLERANCE_MS) {
@@ -89,7 +122,7 @@ export function groupPlays(observations: Observation[]): Observation[][] {
       reach = -Infinity;
     }
     nearby.push(o);
-    reach = Math.max(reach, o.start_hi);
+    reach = Math.max(reach, o.start_hi, o.ended_at ?? 0);
   }
   if (nearby.length) finish();
   return result;
@@ -105,11 +138,11 @@ type TimedObservation = Observation & { duration_ms: number | null };
 export function rebuildListens(db: Database, personId: number, trackIds: Iterable<number>) {
   const select = db.query<TimedObservation, [number, number]>(
     // CROSS JOIN fixes the order: track first. SQLite would otherwise read the person's whole history.
-    `SELECT o.id, o.item_id, o.feed, o.source_id, o.start_lo, o.start_hi, o.played_ms, i.duration_ms
+    `SELECT o.id, o.item_id, o.feed, o.source_id, o.start_lo, o.start_hi, o.ended_at, o.played_ms, i.duration_ms
      FROM items i CROSS JOIN observations o ON o.item_id = i.id AND o.person_id = ?1 WHERE i.track_id = ?2`,
   );
   const trackDuration = db.query<{ d: number | null }, [number]>(
-    "SELECT duration_ms d FROM items WHERE track_id = ? AND duration_ms IS NOT NULL ORDER BY id LIMIT 1",
+    "SELECT duration_ms d FROM items WHERE track_id = ? AND duration_ms IS NOT NULL ORDER BY duration_ms LIMIT 1",
   );
   const clear = db.query("DELETE FROM listens WHERE person_id = ? AND track_id = ?");
   const insert = db.query(
@@ -134,26 +167,37 @@ export function rebuildListens(db: Database, personId: number, trackIds: Iterabl
   }
 }
 
-/** Regroups all items, then rebuilds the listens of every track whose group changed. */
-export function rematch(db: Database) {
+/**
+ * Regroups all items after some descriptions changed, then rebuilds every listen
+ * that could be affected, whoever it belongs to.
+ */
+export function rematch(db: Database, changedItems: Set<number>) {
   const items = db
     .query<Item & { track_id: number | null; uncertain: number }, []>("SELECT * FROM items ORDER BY id")
     .all();
   const { track, uncertain } = cluster(items);
   const update = db.query("UPDATE items SET track_id = ?, uncertain = ? WHERE id = ?");
-  const people = db.query<{ person_id: number }, [number]>("SELECT DISTINCT person_id FROM observations WHERE item_id = ?");
-  const affected = new Map<number, Set<number>>();
+  const tracks = new Set<number>();
   for (const item of items) {
     const next = track.get(item.id)!;
     const unsure = uncertain.has(item.id) ? 1 : 0;
-    if (item.track_id === next && item.uncertain === unsure) continue;
-    update.run(next, unsure, item.id);
-    if (item.track_id === next) continue;
-    for (const { person_id } of people.all(item.id)) {
-      const tracks = affected.get(person_id) ?? new Set<number>();
+    if (item.track_id !== next || changedItems.has(item.id)) {
+      tracks.add(next);
       if (item.track_id !== null) tracks.add(item.track_id);
-      affected.set(person_id, tracks.add(next));
+    }
+    if (item.track_id !== next || item.uncertain !== unsure) update.run(next, unsure, item.id);
+  }
+  const people = db.query<{ p: number }, [number]>(
+    `SELECT o.person_id p FROM items i CROSS JOIN observations o ON o.item_id = i.id WHERE i.track_id = ?1
+     UNION SELECT person_id FROM listens WHERE track_id = ?1`,
+  );
+  const affected = new Map<number, number[]>();
+  for (const trackId of tracks) {
+    for (const { p } of people.all(trackId)) {
+      const list = affected.get(p);
+      if (list) list.push(trackId);
+      else affected.set(p, [trackId]);
     }
   }
-  for (const [personId, tracks] of affected) rebuildListens(db, personId, tracks);
+  for (const [personId, list] of affected) rebuildListens(db, personId, list);
 }

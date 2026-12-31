@@ -23,8 +23,15 @@ the service leaves work for them to collect.
   to it from the "Connect" form. A plain sign-in never links accounts.
 - An account belongs to one person, and a person has at most one account per
   server. Disconnecting an account gives its plays back their own history.
-- Accounts are keyed by server and user ID. Navidrome callbacks carry only a
-  username, so that name is resolved to an ID.
+- A session belongs to the account that signed in. When accounts are
+  disconnected, each session keeps access only to its own account's history.
+- Accounts are keyed by server and user ID, never by username alone.
+- Navidrome gives plugins usernames but no user IDs, and a name can later belong
+  to someone else. Its plugin therefore makes a lasting key for each user,
+  recognised by that user's own scrobble history, and regularly sends the full
+  list of keys with their current usernames. A key joins an account only when
+  that username has signed in within the last day and the list is less than two
+  minutes old. Until then its plays are kept, but nobody can see them.
 - People see only their own history. There is no shared view.
 - Plugins use a separate secret token, which cannot read history.
 
@@ -72,9 +79,11 @@ Two observations become one listen only when all of these hold:
 2. They come from different feeds. One feed reporting two plays means two plays.
 3. Their possible time ranges overlap, allowing for each source's uncertainty.
 
-Each listen takes at most one observation from each feed. Plays are paired in
-time order, making as many pairs as possible and then choosing the closest, so a
-track on repeat pairs up correctly. The most precise source supplies the time and
+Each listen takes at most one observation from each feed, and every observation
+in it must agree with all the others. Feeds are added one at a time, most precise
+first. Each is paired in time order, making as many pairs as possible and then
+choosing the closest, so a track on repeat pairs up correctly. A time that may be
+the start or the stop fits anywhere within a measured play, pauses included. The most precise source supplies the time and
 played duration. The result must not depend on the order in which data arrived.
 
 ## 4. Matching tracks
@@ -82,18 +91,25 @@ played duration. The result must not depend on the order in which data arrived.
 First match wins:
 
 1. The same server and item ID seen before.
-2. The same file: the whole library-relative path matches, or a shared path
-   ending of at least two parts with the same title and length. If two files fit
-   equally well, neither is chosen.
+2. The same file on both servers. Either the whole library-relative path matches,
+   if it has at least three parts and the lengths do not differ, or a shared
+   ending of at least two parts matches along with title, artist and length.
 3. MusicBrainz recording ID.
 4. ISRC.
 5. Same normalised title and artist, with durations within 3 seconds.
 6. For Spotify, which gives no duration: same title, artist and album, or title
    and artist if only one track fits.
 
-Live, remix, acoustic and similar versions are never merged with the original on
-tags alone. If several tracks fit equally well, none is chosen and the match is
-listed as uncertain. Tracks that match nothing are kept, so they still count.
+Steps 4 to 6 never join tracks that carry different MusicBrainz recording IDs.
+Steps 5 and 6 need a known artist, and never join live, remix, acoustic or
+similar versions with the original, whether the title or the album says so.
+
+If several tracks fit equally well, none is chosen and the track is counted as
+uncertain. Tracks that match nothing are kept, so they still count.
+
+A track is described by its newest report, judged by when that description was
+true and not by when it arrived. A corrected tag can therefore regroup earlier
+listens, and sending an old play again changes nothing.
 
 ## 5. Imports
 

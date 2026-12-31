@@ -1,21 +1,27 @@
 import { useEffect, useState } from "preact/hooks";
-import { api, type Me, serverName, type ServerKind, type Setup } from "./api.ts";
+import { api, ApiError, type Me, serverName, type ServerKind, type Setup } from "./api.ts";
 
 interface Props {
   setup: Setup;
   servers: ServerKind[];
   link?: boolean;
   onDone: (me: Me) => void;
+  onSignedOut?: (error: Error) => void;
 }
 
 /** Signs in, or connects another account when `link` is set. */
-export function Login({ setup, servers, link = false, onDone }: Props) {
+export function Login({ setup, servers, link = false, onDone, onSignedOut }: Props) {
   const [server, setServer] = useState(servers[0]!);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [quick, setQuick] = useState<{ id: string; code: string } | null>(null);
+
+  const fail = (e: unknown) => {
+    if (e instanceof ApiError && e.signedOut && onSignedOut) onSignedOut(e);
+    else setError((e as Error).message);
+  };
 
   useEffect(() => {
     if (!quick) return;
@@ -30,7 +36,7 @@ export function Login({ setup, servers, link = false, onDone }: Props) {
       } catch (e) {
         if (stopped) return;
         setQuick(null);
-        setError((e as Error).message);
+        fail(e);
       }
     };
     timer = setTimeout(check, 2000);
@@ -46,7 +52,7 @@ export function Login({ setup, servers, link = false, onDone }: Props) {
     try {
       await work();
     } catch (e) {
-      setError((e as Error).message);
+      fail(e);
     } finally {
       setBusy(false);
     }

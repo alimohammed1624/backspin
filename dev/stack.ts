@@ -122,7 +122,10 @@ async function setUpJellyfin() {
     );
   }
   // Items are listed before their tags and length have been read.
+  let checks = 0;
   await until("Jellyfin's scan", async () => {
+    // The first scan sometimes ends without finding anything.
+    if (++checks % 20 === 0) await send(`${jellyfin}/Library/Refresh`, undefined, auth);
     const { Items } = await send(`${jellyfin}/Items?Recursive=true&IncludeItemTypes=Audio`, undefined, auth, "GET");
     return Items.filter((i: any) => i.RunTimeTicks).length >= tracks.length;
   });
