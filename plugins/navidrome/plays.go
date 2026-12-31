@@ -359,6 +359,24 @@ type history struct {
 	// Count of scrobbles up to From when last complete. A change means some were added late.
 	Count     int64 `json:"count"`
 	CheckedAt int64 `json:"checked"`
+	// Arrived is how many backspin has said it holds. Fewer later means it lost some.
+	Arrived int64 `json:"arrived"`
+}
+
+// checkArrived starts over if backspin has less history than it once had, because
+// its database was restored from a backup or replaced. Sending plays again does no harm.
+func checkArrived(userKey string, arrived int64) error {
+	at := historyPrefix + userKey
+	var h history
+	found, err := load(at, &h)
+	if err != nil || !found || arrived == h.Arrived {
+		return err
+	}
+	if arrived < h.Arrived {
+		h = history{}
+	}
+	h.Arrived = arrived
+	return save(at, h)
 }
 
 const recheckAfterMs = 24 * 60 * 60 * 1000
@@ -423,7 +441,7 @@ func syncHistory(name, userKey string, limit deadline) error {
 			return err
 		}
 		if count != h.Count {
-			h = history{}
+			h = history{Arrived: h.Arrived}
 		}
 		h.CheckedAt = now
 	}
@@ -456,7 +474,8 @@ func syncHistory(name, userKey string, limit deadline) error {
 				continue
 			}
 			batch = append(batch, play{
-				Feed: "history", ID: fmt.Sprint(r.ID), User: userRef{userKey}, Item: details,
+				// The time is part of it, because a restored Navidrome uses the same numbers again.
+				Feed: "history", ID: fmt.Sprintf("%d@%d", r.ID, r.SubmissionTime), User: userRef{userKey}, Item: details,
 				ReportedAt: r.SubmissionTime * 1000, DescribedAt: now,
 			})
 		}

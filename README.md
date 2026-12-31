@@ -1,8 +1,7 @@
 # backspin
 
 Your listening history from Jellyfin and Navidrome in one place, turned into a
-rewind for any dates you choose. Later, your queue will follow you between
-devices too.
+rewind for any dates you choose. Your queue can follow you between devices too.
 
 ## What it does
 

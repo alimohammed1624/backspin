@@ -14,6 +14,8 @@ services:
       # Put two different random texts in a .env file next to this one: openssl rand -hex 24
       BACKSPIN_NAVIDROME_TOKEN: ${BACKSPIN_NAVIDROME_TOKEN:?}
       BACKSPIN_JELLYFIN_TOKEN: ${BACKSPIN_JELLYFIN_TOKEN:?}
+      # Behind a reverse proxy that adds X-Forwarded-For:
       # BACKSPIN_PUBLIC_URL: https://backspin.example.com
+      # BACKSPIN_BEHIND_PROXY: "true"
 volumes:
   backspin:

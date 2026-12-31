@@ -88,6 +88,9 @@ test("a view posing as the table is refused, not run", () => {
   const trap = new Database(":memory:");
   trap.run("CREATE VIEW PlaybackActivity AS WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n) SELECT x DateCreated, x UserId, x ItemId, x ItemType, x ItemName, x ClientName, x DeviceName, x PlayDuration FROM n");
   expect(() => importPlaybackReporting(db, account, trap.serialize(), "UTC")).toThrow("not a playback_reporting.db");
+  const slow = new Database(":memory:");
+  slow.run("CREATE TABLE PlaybackActivity (DateCreated TEXT, UserId TEXT, ItemId TEXT, ItemType TEXT, ItemName TEXT, ClientName TEXT, DeviceName TEXT AS (hex(zeroblob(100000000))), PlayDuration INT)");
+  expect(() => importPlaybackReporting(db, account, slow.serialize(), "UTC")).toThrow("not a playback_reporting.db");
 });
 
 test("a live play and its Playback Reporting row are one listen, and good tags are kept", () => {

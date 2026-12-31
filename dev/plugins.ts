@@ -137,3 +137,14 @@ await next.signIn();
 await eventually(async () => assert.deepEqual((await next.listens()).map((l) => l.title), ["Slow Tide"]));
 assert.deepEqual((await alex.listens()).map((l) => l.title), ["Ferry Song"]);
 step("a username passed to someone else keeps both histories apart");
+
+// backspin's database is lost. Navidrome still has everything that was scrobbled.
+const scrobbled = (await sam.listens()).filter((l) => l.feeds.includes("navidrome-history")).length;
+await $`docker stop -t 5 ${values.name}-backspin-1`.quiet();
+await $`docker run --rm -v ${values.name}_backspin:/data alpine sh -c "rm -f /data/backspin.db*"`.quiet();
+await $`docker start ${values.name}-backspin-1`.quiet();
+await eventually(async () => void (await fetch(`${backspin}/api/health`)));
+await Bun.sleep(21_000);
+await sam.signIn();
+await eventually(async () => assert.equal((await sam.listens()).filter((l) => l.feeds.includes("navidrome-history")).length, scrobbled), 260);
+step(`history returns from Navidrome after backspin's database is replaced (${scrobbled} listens)`);

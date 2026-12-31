@@ -265,7 +265,9 @@ export class Queues {
   /** Puts back what was on the target before. */
   undo(personId: number, id: string): MoveState {
     const move = this.moves.get(id);
-    if (!move || move.personId !== personId || !move.canUndo) throw new NotNow("There is nothing to put back");
+    // The account may have been disconnected since.
+    const mine = move && this.account(move.to.id)?.person_id === personId;
+    if (!move || !mine || move.personId !== personId || !move.canUndo) throw new NotNow("There is nothing to put back");
     move.canUndo = false;
     // The person sees that it plays, and asked for exactly this.
     const back = this.newMove(move.to, move.toPlace, true, null, null);

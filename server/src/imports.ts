@@ -177,7 +177,8 @@ export function importPlaybackReporting(db: Database, account: Account, data: Ui
   try {
     // Only a plain table. A view could be made to run forever.
     const table = upload.query<{ sql: string }, []>("SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'PlaybackActivity'").get();
-    if (!table || /\b(?:generated|virtual)\b/i.test(table.sql)) throw new Invalid("This is not a playback_reporting.db file");
+    const computed = upload.query("SELECT 1 FROM pragma_table_xinfo('PlaybackActivity') WHERE hidden <> 0").get();
+    if (!table || computed || /^\s*create\s+virtual\b/i.test(table.sql)) throw new Invalid("This is not a playback_reporting.db file");
     const rows = upload
       .query<ReportingRow, []>(
         "SELECT DateCreated, UserId, ItemId, ItemType, ItemName, ClientName, DeviceName, PlayDuration FROM PlaybackActivity",

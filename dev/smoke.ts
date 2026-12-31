@@ -60,7 +60,7 @@ const bookmarks = (await request(`${navidrome}/rest/getBookmarks?${subsonic}`)).
 const marks = bookmarks.filter((b: any) => b.comment?.startsWith("backspin:"));
 const markers = marks.map((b: any) => b.comment.slice("backspin:".length));
 const report = await request(`${backspin}/api/plugin/users`, { users: [{ key: "smoke-sam", name: "sam", markers }] }, plugin("navidrome"));
-assert.deepEqual(report.body, { done: markers });
+assert.deepEqual(report.body.done, markers);
 for (const b of marks) await request(`${navidrome}/rest/deleteBookmark?${subsonic}&id=${b.entry.id}`);
 step("signing in proves which Navidrome user this is");
 const me = (await request(`${backspin}/api/me`, undefined, auth)).body;

@@ -209,7 +209,8 @@ func syncUsers() (map[string]string, error) {
 		list = append(list, e)
 	}
 	var answer struct {
-		Done []string `json:"done"`
+		Done    []string         `json:"done"`
+		History map[string]int64 `json:"history"`
 	}
 	if err := post("users", map[string]any{"users": list}, &answer); err != nil {
 		return nil, err
@@ -219,6 +220,11 @@ func syncUsers() (map[string]string, error) {
 			if err := subsonic("deleteBookmark", p.user, url.Values{"id": {p.song}}, nil); err != nil {
 				warn("could not remove a sign-in bookmark: %v", err)
 			}
+		}
+	}
+	for key, arrived := range answer.History {
+		if err := checkArrived(key, arrived); err != nil {
+			return nil, err
 		}
 	}
 	return keys, nil

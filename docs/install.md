@@ -15,7 +15,14 @@ You need Docker, and Navidrome 0.66 or later, Jellyfin 12.4 or later, or both.
    ```
 3. Run `docker compose up -d` and open `http://your-server:4680`.
 
-Your history is in the `backspin` volume. Include it in your backups.
+Your history is in the `backspin` volume. Include it in your backups. After
+restoring one, the Navidrome plugin fills in what is missing from Navidrome's own
+history. Jellyfin keeps no such history, unless you use Playback Reporting.
+
+If you open backspin through a reverse proxy, also set `BACKSPIN_PUBLIC_URL` to its
+`https://` address, so sign-ins are only sent encrypted, and
+`BACKSPIN_BEHIND_PROXY=true`, so one person's mistyped passwords do not lock out
+everyone. Set the second only if the proxy adds `X-Forwarded-For`.
 
 ## 2. The Navidrome plugin
 

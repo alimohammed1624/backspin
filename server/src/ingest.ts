@@ -126,11 +126,11 @@ function parsePlay(value: unknown, server: ServerKind, now: number) {
   const user = parseUser(play.user, server);
   const item = parseItem(play.item);
   if (server === "jellyfin") item.id = plainGuid(item.id);
-  const played = optionalMs(play, "playedMs");
+  // Navidrome's history does not say how long a song played.
+  const played = play.feed === "live" ? optionalMs(play, "playedMs") : null;
   if (played !== null && played > MAX_PLAYED_MS) throw new Invalid("playedMs is longer than a week");
   if (played !== null && played < 0) throw new Invalid("playedMs is negative");
-  // Navidrome's history does not say how long a song played.
-  const playedMs = play.feed === "live" ? played : null;
+  const playedMs = played;
 
   const time = (key: string) => optionalTime(play, key, now);
   const [started, ended, reported] = [time("startedAt"), time("endedAt"), time("reportedAt")];
@@ -258,7 +258,7 @@ export function ingest(db: Database, server: ServerKind, body: unknown): IngestR
     .immediate();
 }
 
-/** Takes the full list of users the Navidrome plugin can see right now. Answers with the markers it should remove. */
+/** Takes the full list of users the Navidrome plugin can see right now. Answers with the markers it should remove, and how much of each history is here. */
 export function ingestUsers(db: Database, server: ServerKind, body: unknown) {
   if (server !== "navidrome") throw new Invalid("Only the Navidrome plugin sends users");
   const { users } = fields(body, "body");
@@ -271,6 +271,12 @@ export function ingestUsers(db: Database, server: ServerKind, body: unknown) {
   });
   if (new Set(parsed.map((u) => u.key)).size < parsed.length) throw new Invalid("Each key may appear once");
   db.transaction(() => updatePluginUsers(db, server, parsed))();
-  // Used or unknown, none of them is needed any more.
-  return { done: parsed.flatMap((u) => u.markers) };
+  // Lets the plugin notice that this database was restored or replaced, and send its history again.
+  const count = db.query<{ n: number }, [string, string]>(
+    `SELECT count(*) n FROM observations WHERE feed = 'navidrome-history'
+       AND account_id = (SELECT account_id FROM plugin_keys WHERE server = ? AND key = ?)`,
+  );
+  const history = Object.fromEntries(parsed.map((u) => [u.key, count.get(server, u.key)!.n]));
+  // Used or unknown, none of these markers is needed any more.
+  return { done: parsed.flatMap((u) => u.markers), history };
 }

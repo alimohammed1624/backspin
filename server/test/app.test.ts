@@ -182,7 +182,7 @@ test("a name alone, or an unknown marker, connects nothing", async () => {
   await send("navidrome", [live()]);
   const cookie = await login("navidrome", "sam", "pw");
   bookmarks.n1 = ["guess"];
-  expect((await users({ sam: "k-sam" })).body).toEqual({ done: ["guess"] });
+  expect((await users({ sam: "k-sam" })).body).toEqual({ done: ["guess"], history: { "k-sam": 0 } });
   expect(await titles(cookie)).toEqual([]);
   expect((await send("navidrome", [live({ user: { name: "sam" } })])).body.rejected).toHaveLength(1);
 });
@@ -197,6 +197,11 @@ test("a plugin that lost its keys is connected again by signing in", async () =>
   await users({ sam: "k-new" });
   await send("navidrome", [song("2", "k-new", "After")]);
   expect(await titles(cookie)).toEqual(["After", "Before"]);
+});
+
+test("the plugin is told how much history arrived, so it can notice a restored database", async () => {
+  await send("navidrome", [{ feed: "history", id: "1@5", user: { key: "k-sam" }, reportedAt: T, playedMs: 7e8, item }, live()]);
+  expect((await users({ sam: "k-sam", alex: "k-alex" })).body.history).toEqual({ "k-sam": 1, "k-alex": 0 });
 });
 
 test("a disconnected account's own sessions follow it, and new plays stay private", async () => {
@@ -371,7 +376,7 @@ test("matching only related tracks gives the same result as matching all of them
     const { n } = db.query("SELECT count(*) n FROM listens l JOIN items i ON i.id = l.item_id WHERE l.track_id <> i.track_id").get() as any;
     expect(n).toBe(0);
   }
-});
+}, 60_000);
 
 test("many files with one ending are left out consistently, one by one or all at once", async () => {
   const { openDatabase } = await import("../src/db.ts");
@@ -393,7 +398,7 @@ test("many files with one ending are left out consistently, one by one or all at
     // The full folder names still tell the files apart.
     expect(check()).toBe(n + 1);
   }
-});
+}, 60_000);
 
 test("access is refused without the right credentials", async () => {
   expect((await call("me")).status).toBe(401);

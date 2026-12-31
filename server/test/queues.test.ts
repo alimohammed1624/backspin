@@ -120,6 +120,15 @@ test("putting a queue back can be tried again if it fails", async () => {
   expect((await call(`queues/move?id=${body.id}`)).body.canUndo).toBe(true);
 });
 
+test("a queue is not put back into an account that was disconnected", async () => {
+  await look(saved(["One"], 0), web());
+  const { body } = await call("queues/move", toWeb);
+  await answer("jellyfin", { found: [[item("j1", "One")]] }, "queue-find");
+  await answer("jellyfin", { before: { songs: ["j8"], index: 0, positionMs: 0 } }, "queue-load");
+  await call("unlink", { server: "jellyfin" });
+  expect((await call("queues/undo", { id: body.id })).status).toBe(409);
+});
+
 test("a load that nobody answered is given up, and none survives a restart", async () => {
   await look(saved(["One"], 0), web());
   const { body } = await call("queues/move", toWeb);
