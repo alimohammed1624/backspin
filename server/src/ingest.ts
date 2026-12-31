@@ -270,7 +270,7 @@ export function ingestUsers(db: Database, server: ServerKind, body: unknown) {
     return { key: required(exactText(user, "key"), "key"), name: required(exactText(user, "name"), "name"), markers: markers as string[] };
   });
   if (new Set(parsed.map((u) => u.key)).size < parsed.length) throw new Invalid("Each key may appear once");
-  db.transaction(() => updatePluginUsers(db, server, parsed)).immediate();
+  db.transaction(() => updatePluginUsers(db, server, parsed))();
   // Used or unknown, none of them is needed any more.
   return { done: parsed.flatMap((u) => u.markers) };
 }

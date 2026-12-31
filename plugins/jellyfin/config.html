@@ -1,0 +1,37 @@
+<div data-role="page" class="page type-interior pluginConfigurationPage" id="backspinPage" data-require="emby-input,emby-button">
+  <div data-role="content">
+    <div class="content-primary">
+      <h2>backspin</h2>
+      <form id="backspinForm">
+        <div class="inputContainer">
+          <input is="emby-input" id="backspinUrl" type="url" label="backspin address" required placeholder="http://backspin:4680">
+          <div class="fieldDescription">As this Jellyfin server reaches it.</div>
+        </div>
+        <div class="inputContainer">
+          <input is="emby-input" id="backspinToken" type="password" label="Plugin token" required minlength="24" autocomplete="off">
+          <div class="fieldDescription">The same value as BACKSPIN_JELLYFIN_TOKEN.</div>
+        </div>
+        <button is="emby-button" type="submit" class="raised button-submit block"><span>Save</span></button>
+      </form>
+    </div>
+  </div>
+  <script>
+    (function () {
+      const id = '8f0f7f0e-6a0b-4f0c-9d55-2b7a0f1b5c1e';
+      const page = document.querySelector('#backspinPage');
+      page.addEventListener('pageshow', async () => {
+        const config = await ApiClient.getPluginConfiguration(id);
+        page.querySelector('#backspinUrl').value = config.Url;
+        page.querySelector('#backspinToken').value = config.Token;
+      });
+      page.querySelector('#backspinForm').addEventListener('submit', async (event) => {
+        event.preventDefault();
+        Dashboard.showLoadingMsg();
+        const config = await ApiClient.getPluginConfiguration(id);
+        config.Url = page.querySelector('#backspinUrl').value.trim();
+        config.Token = page.querySelector('#backspinToken').value.trim();
+        Dashboard.processPluginConfigurationUpdateResult(await ApiClient.updatePluginConfiguration(id, config));
+      });
+    })();
+  </script>
+</div>

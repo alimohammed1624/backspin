@@ -44,6 +44,10 @@ cannot serve web pages, and two separate plugins would split the history.
 Tracks are matched by file path when both servers read the same files, then by
 MusicBrainz ID, ISRC, and tags with duration.
 
+## Install
+
+See the [installation guide](docs/install.md).
+
 ## Development
 
 Needs [Bun](https://bun.sh) 1.5+, Docker and ffmpeg.
@@ -53,11 +57,20 @@ cd server && bun install && bun run check && bun test   # types and tests
 cd .. && bun dev/stack.ts up      # Navidrome, Jellyfin and backspin with generated music
 bun dev/smoke.ts                  # end-to-end check against a fresh stack
 bun server/e2e/ui.ts               # browser check, after the one above
+bun server/e2e/imports.ts          # imports, after the ones above
 bun dev/stack.ts down             # remove all of it
+
+bun dev/stack.ts up --plugins     # the same, with the real plugins built and installed
+bun dev/plugin-jellyfin.ts        # real playback through Jellyfin
+bun dev/plugins.ts                # real playback through Navidrome, about 4 minutes
 ```
 
 `--name` and `--port` let several stacks run side by side. The
 [specification](docs/spec.md) describes how everything is meant to behave.
+
+To release, set the same version in `server/package.json`, both plugin manifests
+and `Backspin.csproj`, then push a tag such as `v0.1.0`. GitHub builds the
+container and the plugins, and publishes them.
 
 ### Settings
 

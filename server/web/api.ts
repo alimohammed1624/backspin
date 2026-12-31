@@ -23,18 +23,36 @@ export class ApiError extends Error {
   }
 }
 
+export interface ImportReport {
+  added: number;
+  known: number;
+  skipped: Record<string, number>;
+  unreadable: number;
+  adjustedTimes: number;
+  maybeIncomplete: boolean;
+}
+
 let viewer = "none";
 /** Remembers whose page this is. */
 export const setViewer = (me: Me | null) => void (viewer = me ? String(me.viewer) : "none");
 
-export async function api<T>(path: string, body?: unknown): Promise<T> {
+/** Sends JSON, or a file as it is. */
+/** Whose page this is right now. Work with several requests keeps it, so all of them count for one person. */
+export const currentViewer = () => viewer;
+
+export async function api<T>(path: string, body?: unknown, as = viewer): Promise<T> {
   let response: Response;
   try {
-    // Signing in waits for a music server, which has a while to answer.
-    const signal = AbortSignal.timeout(body === undefined ? 15_000 : 60_000);
+    // Signing in waits for a music server, and a large history takes a while to upload.
+    const signal = AbortSignal.timeout(body === undefined ? 15_000 : body instanceof File ? 15 * 60_000 : 60_000);
     response = await fetch(`/api/${path}`, body === undefined ? { signal } : {
       signal,
-      method: "POST", headers: { "Content-Type": "application/json", "X-Backspin-Viewer": viewer }, body: JSON.stringify(body),
+      method: "POST",
+      headers: {
+        "Content-Type": body instanceof File ? "application/octet-stream" : "application/json",
+        "X-Backspin-Viewer": as,
+      },
+      body: body instanceof File ? body : JSON.stringify(body),
     });
   } catch {
     throw new ApiError(UNREACHABLE, false, false);

@@ -1,0 +1,10 @@
+{
+  "category": "Music",
+  "description": "Sends music plays to your own backspin service",
+  "guid": "8f0f7f0e-6a0b-4f0c-9d55-2b7a0f1b5c1e",
+  "name": "backspin",
+  "overview": "Listening history shared with Navidrome",
+  "owner": "backspin contributors",
+  "targetAbi": "12.4.0.0",
+  "version": "0.1.0.0"
+}

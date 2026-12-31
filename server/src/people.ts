@@ -61,6 +61,11 @@ export interface ReportedUser {
 
 /** Records the users a plugin sees now, and attaches each key whose user holds a sign-in marker. */
 export function updatePluginUsers(db: Database, server: ServerKind, users: ReportedUser[]) {
+  // This arrives every minute and is nearly always the same. Do not write to the disk for that.
+  const known = db.query<{ key: string; name: string }, [string]>("SELECT key, name FROM plugin_keys WHERE server = ? AND name IS NOT NULL").all(server);
+  const names = new Map(known.map((k) => [k.key, k.name]));
+  if (users.length === names.size && users.every((u) => !u.markers.length && names.get(u.key) === u.name)) return;
+
   db.query("UPDATE plugin_keys SET name = NULL WHERE server = ?").run(server);
   const save = db.query(
     "INSERT INTO plugin_keys (server, key, name) VALUES (?1, ?2, ?3) ON CONFLICT (server, key) DO UPDATE SET name = ?3",

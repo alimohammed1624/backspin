@@ -1,4 +1,5 @@
 import { Database } from "bun:sqlite";
+import { open } from "node:fs/promises";
 
 /** Append only: released entries must never change. */
 const MIGRATIONS = [
@@ -113,6 +114,8 @@ const MIGRATIONS = [
 export function openDatabase(path: string): Database {
   const db = new Database(path, { create: true, strict: true });
   db.run("PRAGMA journal_mode = WAL");
+  // SQLite would wait for the disk on every write, and everyone else with it. See flushToDisk.
+  db.run("PRAGMA synchronous = NORMAL");
   db.run("PRAGMA foreign_keys = ON");
   db.run("PRAGMA busy_timeout = 5000");
   const { user_version: version } = db.query<{ user_version: number }, []>("PRAGMA user_version").get()!;
@@ -126,4 +129,29 @@ export function openDatabase(path: string): Database {
     }).immediate();
   }
   return db;
+}
+
+/**
+ * Waits until everything written so far would survive a power cut. A slow disk
+ * holds up only the request that calls this, because the wait is off the main thread.
+ */
+export async function flushToDisk(db: Database): Promise<void> {
+  if (db.filename === ":memory:" || !db.filename) return;
+  const log = await open(`${db.filename}-wal`, "r+");
+  try {
+    await log.datasync();
+  } finally {
+    await log.close();
+  }
+}
+
+/** Takes over SQLite's housekeeping for a running service. See checkpoint.ts. */
+export function checkpointInBackground(db: Database) {
+  db.run("PRAGMA wal_autocheckpoint = 0");
+  // The bundled service has it next to main.js, as JavaScript.
+  const file = import.meta.url.endsWith(".js") ? "./checkpoint.js" : "./checkpoint.ts";
+  const worker = new Worker(new URL(file, import.meta.url).href);
+  // Missing from the types: lets the service stop without waiting for the worker.
+  (worker as unknown as { unref(): void }).unref();
+  worker.postMessage(db.filename);
 }
