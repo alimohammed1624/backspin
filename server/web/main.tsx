@@ -3,9 +3,10 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { api, ApiError, type Me, setViewer, serverName, type ServerKind, type Setup, UNREACHABLE } from "./api.ts";
 import { Imports } from "./imports.tsx";
 import { Login } from "./login.tsx";
+import { count } from "./format.ts";
+import { RewindView } from "./rewind.tsx";
 
 const day = (ms: number) => new Date(ms).toLocaleDateString(undefined, { dateStyle: "long" });
-const count = (n: number, one: string, many: string) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
 
 function History({ history }: { history: Me["history"] }) {
   if (history.first === null) {
@@ -68,16 +69,17 @@ function App() {
     }
   };
   const [error, setError] = useState("");
+  const [view, setView] = useState<"rewind" | "settings">("rewind");
   const heading = useRef<HTMLHeadingElement>(null);
-  const view = me ? me.accounts.map((a) => a.server).join() : "signed out";
+  const people = me ? me.accounts.map((a) => a.server).join() : "signed out";
   const lastView = useRef("");
 
   // The control that had focus is gone after signing in, signing out or connecting.
   useEffect(() => {
     if (!setup) return;
-    if (lastView.current && lastView.current !== view) heading.current?.focus();
-    lastView.current = view;
-  }, [setup, view]);
+    if (lastView.current && lastView.current !== people) heading.current?.focus();
+    lastView.current = people;
+  }, [setup, people]);
 
   const load = async () => {
     setError("");
@@ -147,9 +149,9 @@ function App() {
   if (!me) {
     return (
       <>
-        <h1 ref={heading} tabIndex={-1}>backspin</h1>
+        <div class="bar"><h1 ref={heading} tabIndex={-1}>backspin</h1></div>
         {error && <p class="error" role="alert">{error}</p>}
-        <Login setup={setup} servers={setup.servers} onDone={(m) => { setError(""); newPage(m); }} />
+        <div class="narrow"><Login setup={setup} servers={setup.servers} onDone={(m) => { setError(""); setView("rewind"); newPage(m); }} /></div>
       </>
     );
   }
@@ -163,9 +165,13 @@ function App() {
   };
   return (
     <>
-      <header>
+      <header class="bar">
         <h1 ref={heading} tabIndex={-1}>backspin</h1>
-        <button onClick={signOut}>Sign out</button>
+        <nav aria-label="Pages">
+          <button class="plain" aria-current={view === "rewind" ? "page" : undefined} onClick={() => setView("rewind")}>Rewind</button>
+          <button class="plain" aria-current={view === "settings" ? "page" : undefined} onClick={() => setView("settings")}>Accounts and imports</button>
+          <button class="plain" onClick={signOut}>Sign out</button>
+        </nav>
       </header>
       {error && <p class="error" role="alert">{error}</p>}
       {replaced && (
@@ -174,6 +180,8 @@ function App() {
         </p>
       )}
       {stale && <p class="soft" role="status">backspin cannot be reached, so this may be out of date.</p>}
+      {view === "rewind" && <RewindView me={me} onSettings={() => setView("settings")} onSignedOut={(e) => { newPage(null); setError(e.message); }} />}
+      {view === "settings" && <div class="narrow">
       <History history={me.history} />
       <section>
         <h2>Connected accounts</h2>
@@ -191,6 +199,7 @@ function App() {
       </section>
       <Imports jellyfin={connected.has("jellyfin")} onDone={() => act(() => api<Me>("me"))} />
       {available.length > 0 && <Login key={available.join()} setup={setup} servers={available} link onDone={newPage} onSignedOut={(e) => { newPage(null); setError(e.message); }} />}
+      </div>}
     </>
   );
 }

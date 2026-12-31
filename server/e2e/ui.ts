@@ -30,6 +30,7 @@ const shot = async (p: Page, name: string) => {
 };
 const step = (name: string) => console.log(`ok  ${name}`);
 const see = (text: string | RegExp) => page.getByText(text).first().waitFor();
+const openSettings = () => page.getByRole("button", { name: "Accounts and imports" }).click();
 
 try {
   await page.goto(`http://127.0.0.1:${port}/`);
@@ -47,11 +48,38 @@ try {
 
   await page.getByLabel("Password").fill("sam-demo");
   await page.getByLabel("Password").press("Enter");
-  await see("10 listens since");
+  // dev/smoke.ts put ten plays on 1 June 2026.
+  await page.getByRole("button", { name: "All time" }).click();
+  await see(/You played 10 different tracks by 4 artists, for 14 minutes/);
+  await page.locator(".record .label-text", { hasText: "10" }).waitFor();
+  const address = page.url();
+  assert.match(address, /from=2026-06-01/);
   await page.reload();
-  await see("10 listens since");
+  await see(/You played 10 different tracks/);
+  assert.equal(page.url(), address);
   await shot(page, "home");
-  step("sign-in works and survives a reload");
+  step("sign-in works, and the chosen period survives a reload");
+
+  const disc = page.locator(".record svg");
+  const box = (await disc.boundingBox())!;
+  // Two thirds of the way out, just past noon, where nothing may have played, still answers.
+  await page.mouse.move(box.x + box.width / 2 - 8, box.y + box.height * 0.85);
+  await page.locator(".tip").waitFor();
+  assert.match((await page.locator(".tip").textContent())!, /12:00 to 13:00/);
+  await page.mouse.move(5, 5);
+  await page.locator(".tip").waitFor({ state: "detached" });
+  await page.getByText("How to read this, and the numbers").focus();
+  await page.keyboard.press("Enter");
+  await page.getByRole("region", { name: "Listens by time" }).waitFor();
+  await page.getByLabel("From").fill("2020-01-01");
+  await page.getByLabel("To").fill("2020-01-31");
+  await see("No listens in January 1 – 31, 2020");
+  await see("Your known history begins on June 1, 2026");
+  await page.getByLabel("To").fill("2019-01-31");
+  await page.getByRole("alert").filter({ hasText: "The first day comes after the last" }).waitFor();
+  step("the record answers to pointer and keyboard, and empty or impossible periods are explained");
+  await openSettings();
+  await see("10 listens since");
 
   await page.getByRole("button", { name: "Disconnect Jellyfin" }).click();
   await page.getByRole("heading", { name: "Connect Jellyfin" }).waitFor();
@@ -125,6 +153,7 @@ try {
   await page.getByLabel("Navidrome username").fill("sam");
   await page.getByLabel("Password").fill("sam-demo");
   await page.getByLabel("Password").press("Enter");
+  await openSettings();
   await see("10 listens since");
   await page.route("**/api/**", (route) => route.abort());
   await page.getByRole("button", { name: "Disconnect Jellyfin" }).click();

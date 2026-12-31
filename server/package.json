@@ -13,6 +13,7 @@
     "test": "bun test"
   },
   "dependencies": {
+    "@fontsource-variable/anybody": "^6.0.2",
     "fflate": "^0.8.4",
     "preact": "^11.3.0"
   },

@@ -60,6 +60,7 @@ bun server/e2e/ui.ts               # browser check, after the one above
 bun server/e2e/imports.ts          # imports, after the ones above
 bun dev/stack.ts down             # remove all of it
 
+bun dev/demo.ts                   # the page with two years of made-up listening, no servers needed
 bun dev/stack.ts up --plugins     # the same, with the real plugins built and installed
 bun dev/plugin-jellyfin.ts        # real playback through Jellyfin
 bun dev/plugins.ts                # real playback through Navidrome, about 4 minutes

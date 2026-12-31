@@ -55,6 +55,7 @@ try {
   await page.getByLabel("Navidrome username").fill("sam");
   await page.getByLabel("Password").fill("sam-demo");
   await page.getByLabel("Password").press("Enter");
+  await page.getByRole("button", { name: "Accounts and imports" }).click();
   await see("since");
 
   const spotify = page.getByLabel("Spotify ZIP or JSON files");

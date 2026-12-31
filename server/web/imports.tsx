@@ -25,7 +25,7 @@ function Result({ report }: { report: ImportReport }) {
   return (
     <div role="status">
       <p><strong>{plural(report.added, "play", "plays")} added</strong></p>
-      <ul class="soft">
+      <ul class="soft notes">
         {report.known > 0 && <li>{plural(report.known, "play was", "plays were")} already here</li>}
         {Object.entries(report.skipped).map(([reason, n]) => <li key={reason}>{SKIPPED[reason]?.(n) ?? `${n} left out`}</li>)}
         {report.unreadable > 0 && <li>{plural(report.unreadable, "row", "rows")} could not be read</li>}

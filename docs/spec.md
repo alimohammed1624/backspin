@@ -156,13 +156,25 @@ listens, and sending an old play again changes nothing.
 
 ## 6. Rewind
 
-- Any start and end date, in the viewer's timezone, plus shortcuts.
-- Always: listens, minutes, top artists, albums and tracks.
-- When there is enough data: comparison with the previous period of equal
-  length, discoveries, comebacks, obsessions, listening clock and eras.
-- A card with too little data is left out, not padded.
-- "Discovery" means first play in the known history. The page shows where known
-  history begins, so early dates are not misread.
+- Any first and last day, in the viewer's timezone, plus shortcuts. The address
+  keeps the period, so it can be bookmarked.
+- Always: listens, playing time, skips, top artists, albums and tracks. A track by
+  "Band; Guest" counts for the band.
+- **The record** shows when you listened. It plays from the edge inwards, one
+  groove per day, week, month or year depending on the length, and the angle is
+  the hour of the day. The same numbers are in a table.
+- Shown only when there is enough to go on, never padded:
+
+| Story | Needs |
+|---|---|
+| Compared with before | The equally long period just before is fully known, and both have 10 listens |
+| Never played before | 30 days of history before the period |
+| Back after a long time | An artist with 5 earlier listens, away for 180 days, then 3 listens |
+| On repeat | One track 7 times within 7 days |
+| Months that belonged to someone | 180 days and 100 listens. An artist needs 8 listens and a fifth of a month |
+| Busiest day | A week or longer, with 5 listens on that day |
+
+- The page says where known history begins, so early dates are not misread.
 
 ## 7. Playlists
 

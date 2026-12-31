@@ -4,9 +4,10 @@ import { join, normalize as normalizePath } from "node:path";
 import type { Config, ServerKind } from "./config.ts";
 import { importPlaybackReporting, importSpotify } from "./imports.ts";
 import { ingest, ingestUsers, Invalid, plainGuid } from "./ingest.ts";
-import { isTimeZone } from "./localtime.ts";
+import { isTimeZone, startOfDay } from "./localtime.ts";
 import { flushToDisk } from "./db.ts";
 import { type Identity, LoginFailed, Logins } from "./logins.ts";
+import { rewind } from "./rewind.ts";
 import { type Account, accountById, accountForLogin, accountsOf, awaitsPlugin, linkAccount, LinkConflict, newMarker, revisionOf, unlinkAccount } from "./people.ts";
 
 const COOKIE = "backspin_session";
@@ -41,7 +42,7 @@ const json = (value: unknown, status = 200, headers: Record<string, string> = {}
 
 const PAGE_HEADERS = {
   "Content-Security-Policy":
-    "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+    "default-src 'self'; img-src 'self' data:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
   "X-Content-Type-Options": "nosniff",
   "Referrer-Policy": "same-origin",
 };
@@ -216,6 +217,19 @@ export function createApp(config: Config, db: Database) {
     return data;
   }
 
+  function rewindFor(request: Request, url: URL): Response {
+    const { person_id } = requireAccount(request);
+    const [from, to, zone] = ["from", "to", "timezone"].map((key) => url.searchParams.get(key) ?? "") as [string, string, string];
+    if (!isTimeZone(zone)) throw new HttpError(400, "Unknown timezone");
+    const start = startOfDay(from, zone);
+    // Up to the first moment of the day after the last one.
+    const last = startOfDay(to, "UTC");
+    const end = last === null ? null : startOfDay(new Date(last + 86_400_000).toISOString().slice(0, 10), zone);
+    if (start === null || end === null) throw new HttpError(400, "Give both dates as YYYY-MM-DD");
+    if (start >= end) throw new HttpError(400, "The first day must come before the last");
+    return json(rewind(db, person_id, { from, to, start, end, zone }));
+  }
+
   async function api(request: Request, url: URL, caller: string): Promise<Response> {
     const route = `${request.method} ${url.pathname}`;
     if (route === "GET /api/health") return json({ ok: true });
@@ -236,6 +250,8 @@ export function createApp(config: Config, db: Database) {
         return json({ servers: Object.keys(config.servers), quickConnect: await logins.quickConnectEnabled() });
       case "GET /api/me":
         return json(describe(requireAccount(request)));
+      case "GET /api/rewind":
+        return rewindFor(request, url);
       case "GET /api/listens":
         return listens(request, url);
       case "POST /api/login":
