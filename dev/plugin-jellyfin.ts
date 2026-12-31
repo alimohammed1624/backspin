@@ -45,6 +45,8 @@ const report = (item: any, path: string, seconds: number, paused = false) =>
   send(`${jellyfin}/Sessions/Playing${path}`, {
     ItemId: item.Id, MediaSourceId: item.Id, PlaySessionId: `s-${item.Id}`, PositionTicks: seconds * 1e7, IsPaused: paused, CanSeek: true, PlayMethod: "DirectPlay",
   }, { Authorization: authorization });
+/** A restarted Jellyfin answers some requests before it is ready for others. */
+const ready = () => eventually(async () => void (await send(`${jellyfin}/Items?Recursive=true&IncludeItemTypes=Audio&Limit=1`, undefined, { Authorization: authorization })), 240);
 const near = (actual: number, expected: number) => assert.ok(Math.abs(actual - expected) < 1000, `measured ${actual} ms, expected about ${expected}`);
 const find = async (title: string) => (await listens()).filter((l) => l.title === title);
 const [tide, bus, snow, left] = ["Slow Tide", "Night Bus feat. Paper Lanterns", "Snjór", "What's Left?"].map((t) => items.find((i) => i.Name === t));
@@ -79,6 +81,7 @@ await report(left, "", 0);
 await $`docker restart -t 8 ${values.name}-jellyfin-1`.quiet();
 await $`docker start ${values.name}-backspin-1`.quiet();
 await eventually(async () => assert.equal((await find(left.Name)).length, 2));
+await ready();
 step("plays survive an outage and a Jellyfin restart, including one that was still playing");
 
 // Two starts of one track with nothing in between, as some players send for a repeat.
@@ -99,6 +102,7 @@ await report(tide, "", 0);
 await Bun.sleep(35_000);
 await $`docker kill ${values.name}-jellyfin-1`.quiet();
 await $`docker start ${values.name}-jellyfin-1`.quiet();
+await ready();
 await eventually(async () => {
   const played = (await find(tide.Name)).map((l) => l.playedMs);
   assert.ok(played.some((ms) => ms > 20_000), `measured ${played}`);
