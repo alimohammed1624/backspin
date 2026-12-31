@@ -4,7 +4,7 @@ import { join, normalize as normalizePath } from "node:path";
 import type { Config, ServerKind } from "./config.ts";
 import { ingest, ingestUsers, Invalid, plainGuid } from "./ingest.ts";
 import { type Identity, LoginFailed, Logins } from "./logins.ts";
-import { type Account, accountForLogin, accountsOf, awaitsPlugin, linkAccount, LinkConflict, newMarker, unlinkAccount } from "./people.ts";
+import { type Account, accountById, accountForLogin, accountsOf, awaitsPlugin, linkAccount, LinkConflict, newMarker, unlinkAccount } from "./people.ts";
 
 const COOKIE = "backspin_session";
 const SESSION_MS = 90 * 86_400_000;
@@ -133,19 +133,20 @@ export function createApp(config: Config, db: Database) {
       // Signing in still works without it. The page then says no plays have arrived yet.
       await logins.leaveMarker(who.subsonic!, marker).catch((e) => console.warn("Could not mark a Navidrome account:", e.message));
     }
-    if (linkTo) return json(describe(linkTo));
+    if (linkTo) return json(describe(requireAccount(request)));
     endSession(request);
     db.query("DELETE FROM sessions WHERE expires_at < ?").run(Date.now());
     const token = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url");
     db.query("INSERT INTO sessions VALUES (?, ?, ?)").run(sha256(token).toString("hex"), account.id, Date.now() + SESSION_MS);
-    return json(describe(account), 200, { "Set-Cookie": cookie(token, SESSION_MS / 1000) });
+    return json(describe(accountById(db, account.id)), 200, { "Set-Cookie": cookie(token, SESSION_MS / 1000) });
   }
 
   function describe(viewer: Account) {
     const totals = db
-      .query<{ listens: number; skips: number; first: number | null; last: number | null; estimated: number }, [number]>(
+      .query<{ listens: number; skips: number; first: number | null; last: number | null; estimated: number; untimed: number }, [number]>(
         `SELECT coalesce(sum(counted), 0) listens, coalesce(sum(1 - counted), 0) skips, min(started_at) first,
-           max(started_at) last, coalesce(sum(estimated AND counted), 0) estimated FROM listens WHERE person_id = ?`,
+           max(started_at) last, coalesce(sum(estimated AND counted AND played_ms IS NOT NULL), 0) estimated,
+           coalesce(sum(counted AND played_ms IS NULL), 0) untimed FROM listens WHERE person_id = ?`,
       )
       .get(viewer.person_id)!;
     const { n: uncertain } = db

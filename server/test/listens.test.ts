@@ -36,7 +36,9 @@ test("plays far apart are separate, and three feeds can agree", () => {
 test("two measured plays are one only if they ran at the same time", () => {
   const measured = (feed: string, start: number, seconds: number) => ({ ...at(feed, start), ended_at: start + seconds * 1000 });
   expect(sizes([measured("navidrome-live", 0, 8), measured("jellyfin-live", 35_000, 8)])).toEqual([1, 1]);
+  expect(sizes([measured("navidrome-live", 0, 40), measured("jellyfin-live", 45_000, 40)])).toEqual([1, 1]);
   expect(sizes([measured("navidrome-live", 0, 200), measured("jellyfin-live", 3000, 200)])).toEqual([2]);
+  expect(sizes([measured("navidrome-live", 0, 2), measured("jellyfin-live", 1000, 2)])).toEqual([2]);
 });
 
 test("a paused play still matches a report made when it stopped", () => {

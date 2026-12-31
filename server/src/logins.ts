@@ -87,7 +87,12 @@ export class Logins {
       if (answer?.status !== "ok") throw new Error(`Navidrome refused ${request.split("?")[0]}`);
       return answer;
     };
-    const taken = new Set(((await ask("getBookmarks?")).bookmarks?.bookmark ?? []).map((b: any) => b?.entry?.id));
+    const bookmarks: any[] = (await ask("getBookmarks?")).bookmarks?.bookmark ?? [];
+    // Markers from earlier sign-ins are no longer valid. They stay if the plugin is not running yet.
+    for (const old of bookmarks.filter((b) => String(b?.comment).startsWith(MARKER_PREFIX))) {
+      await ask(`deleteBookmark?${new URLSearchParams({ id: String(old.entry?.id) })}`);
+    }
+    const taken = new Set(bookmarks.map((b) => b?.entry?.id));
     const songs: any[] = (await ask("getRandomSongs?size=50")).randomSongs?.song ?? [];
     const song = songs.find((s) => !taken.has(s.id));
     if (!song) throw new Error("Navidrome has no song without a bookmark");

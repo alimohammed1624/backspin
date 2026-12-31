@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { cluster, type Item } from "../src/match.ts";
-import { albumVersion, artistKey, normalize, titleKey } from "../src/normalize.ts";
+import { albumVersion, artistKey, normalize, titleKey, UNKNOWN_TITLE } from "../src/normalize.ts";
 
 let nextId = 1;
 const item = (over: Partial<Item>): Item => ({
@@ -199,6 +199,49 @@ test("different performers of one composer's piece stay apart, with and without 
   );
   expectGroups([item({ title: "Duet (feat. Ann)" }), item({ title: "Duet (feat. Bob)" })], [[0], [1]]);
   expectGroups([item({ title: "Duet (feat. Ann & Bob)" }), item({ source: "jellyfin", title: "Duet", artist: "Band; Ann; Bob" })], [[0, 1]]);
+});
+
+test("performers stay apart through paths, ISRCs and album artists too", () => {
+  const [ana, ben] = ["Composer; Ana", "Composer; Ben"];
+  const path = "Composer/Works/1.mp3";
+  for (const duration_ms of [200_000, null]) {
+    expectGroups([item({ artist: ana, path, duration_ms }), item({ source: "jellyfin", artist: ben, path: `/m/${path}`, duration_ms })], [[0], [1]]);
+  }
+  expectGroups([item({ artist: ana, isrc: "i" }), item({ artist: ben, isrc: "i" })], [[0], [1]], [0, 1]);
+  expectGroups([item({ album: "One", album_artist: "Glenn Gould" }), item({ album: "Two", album_artist: "Andras Schiff" })], [[0], [1]]);
+  // An ID still outranks the album: one live recording can also be on a best-of.
+  expectGroups([item({ album: "Live in Paris", mbid: "a" }), item({ album: "Best Of", mbid: "a", source: "jellyfin" })], [[0, 1]]);
+});
+
+test("a path match does not stretch how far lengths may differ", () => {
+  const path = "Band/Album/1.mp3";
+  expectGroups(
+    [item({ path, title: "Other", duration_ms: 180_000 }), item({ source: "jellyfin", path: `/m/${path}`, duration_ms: 181_000 }), item({ album: "Two", duration_ms: 184_000 })],
+    [[0, 1], [2]], [2],
+  );
+});
+
+test("a stale title on one server does not pull in the song it names", () => {
+  const path = "Band/Album/1.mp3";
+  expectGroups([item({ path, title: "Song A" }), item({ source: "jellyfin", path: `/m/${path}`, title: "Song B" }), item({ title: "Song B", duration_ms: 201_000 })],
+    [[0, 1], [2]], [2]);
+});
+
+test("two items in doubt do not settle each other", () => {
+  const vague = { album: null, duration_ms: null };
+  expectGroups([item({ duration_ms: 120_000 }), item({ album: "Two", duration_ms: 180_000 }), item(vague), item({ ...vague, source: "jellyfin" })],
+    [[0], [1], [2, 3]], [2, 3]);
+});
+
+test("generic titles need the same album, and sharps are not punctuation", () => {
+  expectGroups([item({ title: "Intro", album: "One" }), item({ title: "Intro", album: "Two" }), item({ title: "Intro", album: "Two", source: "jellyfin" })], [[0], [1, 2]]);
+  expectGroups([item({ title: "Prelude in C" }), item({ title: "Prelude in C#" }), item({ title: "Prelude in C♯", source: "jellyfin" })], [[0], [1, 2]]);
+});
+
+test("missing titles match only by path", () => {
+  const blank = { title: UNKNOWN_TITLE };
+  expectGroups([item({ ...blank, path: "a/b/c/1.mp3" }), item({ ...blank, source: "jellyfin", path: "/m/x/b/c/1.mp3" })], [[0], [1]]);
+  expectGroups([item({ path: "a/b/1.mp3" }), item({ ...blank, source: "jellyfin", path: "/m/a/b/1.mp3" })], [[0, 1]]);
 });
 
 test("two concerts, or a song with live in its name, stay apart", () => {

@@ -1,4 +1,4 @@
-import { albumVersion, artistKey, creditWords, normalize, titleKey } from "./normalize.ts";
+import { albumVersion, artistKey, creditWords, isGenericTitle, normalize, titleKey, UNKNOWN_TITLE } from "./normalize.ts";
 
 export interface Item {
   id: number;
@@ -62,6 +62,15 @@ function groupBy<T>(values: Iterable<T>, key: (value: T) => string | null): Map<
 
 const pathParts = (path: string) => path.normalize("NFC").split(/[\\/]+/).filter(Boolean);
 
+/** What an item is called by this artist, or null if its tags do not say enough to match by. */
+function songKey(item: Item, name = item.artist as string | null): string | null {
+  const artist = artistKey(name);
+  if (artist === null || item.title === UNKNOWN_TITLE) return null;
+  // Every album can have its own "Intro".
+  const album = isGenericTitle(item.title) ? normalize(item.album ?? "") : null;
+  return JSON.stringify([titleKey(item.title), artist, album]);
+}
+
 /**
  * Everything two items must share at least one of to be matched. Items without
  * a common key, even through others, never affect each other.
@@ -70,9 +79,7 @@ export function matchKeys(item: Item): string[] {
   const keys: string[] = [];
   if (item.mbid) keys.push(`m:${item.mbid}`);
   if (item.isrc) keys.push(`i:${item.isrc}`);
-  for (const name of new Set([artistKey(item.artist), artistKey(item.album_artist)])) {
-    if (name !== null) keys.push(`t:${JSON.stringify([titleKey(item.title), name])}`);
-  }
+  for (const song of new Set([songKey(item), songKey(item, item.album_artist)])) if (song !== null) keys.push(`t:${song}`);
   if (item.path) {
     const parts = pathParts(item.path);
     keys.push(`f:${JSON.stringify([item.source, parts])}`);
@@ -98,19 +105,23 @@ class Matcher {
   }
 
   run(): Clusters {
-    this.join(this.samePaths(), { credits: false });
+    this.join(this.samePaths(), {});
     this.join([...groupBy(this.items, (i) => i.mbid).values()], { credits: false, versions: false });
-    this.join([...groupBy(this.items, (i) => i.isrc).values()], { credits: false, versions: false });
-    this.join(this.sameTimedTags(), {});
-    this.join(this.sameUntimedTags(), {});
+    this.join([...groupBy(this.items, (i) => i.isrc).values()], { versions: false });
+    this.join(this.sameTimedTags(), { tags: true });
+    this.join(this.sameUntimedTags(), { tags: true });
 
-    // A doubt no longer matters once the item has a partner from another source.
-    const sources = new Map<number, Set<string>>();
+    // A doubt is settled once the item has a partner from another source that was never in doubt.
+    const settled = new Map<number, Set<string>>();
     for (const i of this.items) {
+      if (this.uncertain.has(i.id)) continue;
       const root = this.groups.find(i.id);
-      sources.set(root, (sources.get(root) ?? new Set()).add(i.source));
+      settled.set(root, (settled.get(root) ?? new Set()).add(i.source));
     }
-    for (const id of this.uncertain) if (sources.get(this.groups.find(id))!.size > 1) this.uncertain.delete(id);
+    for (const i of this.items) {
+      const partners = settled.get(this.groups.find(i.id));
+      if (partners && [...partners].some((source) => source !== i.source)) this.uncertain.delete(i.id);
+    }
     return { track: new Map(this.items.map((i) => [i.id, this.groups.find(i.id)])), uncertain: this.uncertain };
   }
 
@@ -120,7 +131,7 @@ class Matcher {
    * that whole chain is left apart and marked uncertain. So neither the order of
    * the input nor a third track in the middle can cause a wrong match.
    */
-  private join(lists: Item[][], { versions = true, credits = true }: { versions?: boolean; credits?: boolean }) {
+  private join(lists: Item[][], checks: { versions?: boolean; credits?: boolean; tags?: boolean }) {
     const chains = new Groups(this.items.map((i) => i.id));
     for (const list of lists) chains.joinAll(list.map((i) => this.groups.find(i.id)));
     const members = new Map<number, Item[]>();
@@ -133,7 +144,7 @@ class Matcher {
       else members.set(chain, [item]);
     }
     const contradictory = new Set<number>();
-    for (const [chain, items] of members) if (!this.canBeOne(items, versions, credits)) contradictory.add(chain);
+    for (const [chain, items] of members) if (!this.canBeOne(items, checks)) contradictory.add(chain);
 
     const joins: number[][] = [];
     for (const list of lists) {
@@ -145,7 +156,7 @@ class Matcher {
     for (const ids of joins) this.groups.joinAll(ids);
   }
 
-  private canBeOne(items: Item[], versions: boolean, credits: boolean): boolean {
+  private canBeOne(items: Item[], { versions = true, credits = true, tags = false }): boolean {
     if (new Set(items.map((i) => i.mbid).filter(Boolean)).size > 1) return false;
     const already = [...groupBy(items, (i) => String(this.groups.find(i.id))).values()];
     if (already.length < 2) return true;
@@ -154,10 +165,20 @@ class Matcher {
       const sets = already.map((g) => new Set(g.map((i) => albumVersion(i.album)).filter((v) => v !== null))).filter((s) => s.size);
       if (sets.length && ![...sets[0]!].some((v) => sets.every((s) => s.has(v)))) return false;
     }
-    if (!credits) return true;
-    const agree = (names: (i: Item) => string) =>
-      creditsAgree(already.map((g) => new Set(g.flatMap((i) => [...creditWords(names(i), i.title)]))));
-    return agree((i) => i.artist) || (items.some((i) => i.source === "spotify") && agree((i) => `${i.artist}; ${i.album_artist ?? ""}`));
+    if (tags) {
+      // One file under two titles has a wrong tag somewhere, so its tags are no reason to join it to more.
+      const titles = (g: Item[]) => new Set(g.filter((i) => i.title !== UNKNOWN_TITLE && artistKey(i.artist) !== null).map((i) => titleKey(i.title)));
+      if (already.some((g) => !g.some((i) => i.mbid) && titles(g).size > 1)) return false;
+      // A group joined by path or ID may already span more than tags would allow. It must not reach further.
+      const spans = already
+        .map((g) => g.flatMap((i) => i.duration_ms ?? []))
+        .filter((g) => g.length)
+        .map((g) => Math.max(...g) - Math.min(...g));
+      const all = items.flatMap((i) => i.duration_ms ?? []);
+      const span = all.length ? Math.max(...all) - Math.min(...all) : 0;
+      if (span > Math.max(DURATION_TOLERANCE_MS, ...spans)) return false;
+    }
+    return !credits || creditsAgree(already.map((g) => new Set(g.flatMap((i) => [...creditWords(i)]))));
   }
 
   /** Finds items that point at the same file. */
@@ -168,7 +189,8 @@ class Matcher {
     // One server can give a file a new ID. Two of its libraries can also hold equal paths, so the tags must be equal.
     const file = new Map<Item, Item[]>([...parts.keys()].map((i) => [i, [i]]));
     for (const same of groupBy(parts.keys(), (i) => JSON.stringify([i.source, parts.get(i)])).values()) {
-      const equal = groupBy(same, (i) => JSON.stringify([titleKey(i.title), artistKey(i.artist), albumVersion(i.album), i.duration_ms === null]));
+      const equal = groupBy(same, (i) =>
+        JSON.stringify([titleKey(i.title), artistKey(i.artist), [...creditWords(i)].sort(), albumVersion(i.album), i.duration_ms === null]));
       for (const list of equal.values()) {
         const runs = list[0]!.duration_ms === null ? [{ run: list, clear: true }] : runsByDuration(list);
         for (const { run, clear } of runs) {
@@ -220,10 +242,7 @@ class Matcher {
   }
 
   private sameTimedTags(): Item[][] {
-    const timed = groupBy(this.items, (i) => {
-      const artist = artistKey(i.artist);
-      return i.duration_ms === null || artist === null ? null : JSON.stringify([titleKey(i.title), artist]);
-    });
+    const timed = groupBy(this.items, (i) => (i.duration_ms === null ? null : songKey(i)));
     return [...timed.values()].flatMap((same) =>
       this.byVersion(same).flatMap((version) =>
         this.byCredits(version).flatMap((list) =>
@@ -242,36 +261,36 @@ class Matcher {
     const timedRoots = new Set(this.items.filter((i) => i.duration_ms !== null).map((i) => this.groups.find(i.id)));
     const isTimed = (i: Item) => timedRoots.has(this.groups.find(i.id));
     const candidates = new Map<string, Item[]>();
-    const add = (name: string | null, kind: string, item: Item) => {
-      if (name === null) return;
-      const key = JSON.stringify([kind, titleKey(item.title), name]);
+    const add = (song: string | null, kind: string, item: Item) => {
+      if (song === null) return;
+      const key = kind + song;
       const list = candidates.get(key);
       if (list) list.push(item);
       else candidates.set(key, [item]);
     };
     for (const item of this.items) {
       if (!isTimed(item)) continue;
-      add(artistKey(item.artist), "artist", item);
+      add(songKey(item), "artist", item);
       // Spotify names the album artist, so its tracks may be found under that name too.
-      if (artistKey(item.album_artist) !== artistKey(item.artist)) add(artistKey(item.album_artist), "album artist", item);
+      const byAlbumArtist = songKey(item, item.album_artist);
+      if (byAlbumArtist !== songKey(item)) add(byAlbumArtist, "album artist", item);
     }
 
     const result: Item[][] = [];
     const untimed = groupBy(this.items, (i) => {
-      const artist = artistKey(i.artist);
-      if (artist === null || isTimed(i)) return null;
-      return JSON.stringify([i.source === "spotify", titleKey(i.title), artist, normalize(i.album ?? "")]);
+      const song = songKey(i);
+      return song === null || isTimed(i) ? null : JSON.stringify([i.source === "spotify", song, normalize(i.album ?? "")]);
     });
     for (const same of untimed.values()) {
       for (const list of this.byCredits(same)) {
         result.push(list);
         const first = list[0]!;
-        const names = [titleKey(first.title), artistKey(first.artist)];
-        const words = list.flatMap((i) => [...creditWords(i.artist, i.title)]);
+        const song = songKey(first)!;
+        const words = new Set(list.flatMap((i) => [...creditWords(i)]));
         const fits = [
-          ...(candidates.get(JSON.stringify(["artist", ...names])) ?? []),
-          ...(first.source === "spotify" ? candidates.get(JSON.stringify(["album artist", ...names])) ?? [] : []),
-        ].filter((c) => creditsAgree([new Set(words), creditWords(`${c.artist}; ${c.album_artist ?? ""}`, c.title)]));
+          ...(candidates.get(`artist${song}`) ?? []),
+          ...(first.source === "spotify" ? candidates.get(`album artist${song}`) ?? [] : []),
+        ].filter((c) => creditsAgree([words, creditWords(c)]));
         const version = albumVersion(first.album);
         const sameAlbum = fits.filter((c) => first.album && normalize(c.album ?? "") === normalize(first.album));
         const pool = sameAlbum.length ? sameAlbum : fits.filter((c) => version === null || albumVersion(c.album) === version);
@@ -295,7 +314,7 @@ class Matcher {
 
   /** Splits by who performs, so "Composer; Pianist A" and "Composer; Pianist B" stay apart. */
   private byCredits(items: Item[]): Item[][] {
-    const words = new Map(items.map((i) => [i, creditWords(i.artist, i.title)]));
+    const words = new Map(items.map((i) => [i, creditWords(i)]));
     if (creditsAgree([...words.values()])) return [items];
     const fullest = [...words.values()].filter((set) => ![...words.values()].some((other) => other.size > set.size && isSubset(set, other)));
     const lists = groupBy(items, (i) => {
@@ -322,10 +341,11 @@ function runsByDuration(items: Item[]): { run: Item[]; clear: boolean }[] {
 function sameFile(a: Item, b: Item, strong: boolean): boolean {
   const lengths = a.duration_ms !== null && b.duration_ms !== null;
   if (lengths && Math.abs(a.duration_ms! - b.duration_ms!) > SAME_FILE_TOLERANCE_MS) return false;
+  if (!creditsAgree([creditWords(a), creditWords(b)])) return false;
   const [x, y] = [artistKey(a.artist), artistKey(b.artist)];
   if (x !== null && y !== null) {
     if (x !== y) return false;
-    if (titleKey(a.title) === titleKey(b.title)) return true;
+    if (a.title !== UNKNOWN_TITLE && titleKey(a.title) === titleKey(b.title)) return true;
   }
   // The tags are missing, wrong, or not read yet on one server. Then the path has to carry the match.
   const unread = [a, b].some((i) => artistKey(i.artist) === null && i.duration_ms === null);

@@ -23,8 +23,12 @@ const compareText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 const inTimeOrder = (a: Observation, b: Observation) =>
   a.start_hi - b.start_hi || a.start_lo - b.start_lo || compareText(a.source_id, b.source_id);
 
-/** Two servers that both measured a play agree on when it ran, apart from clock differences. */
-const MEASURED_GAP_MS = 10_000;
+/** Whether two measured plays ran at the same time. Clocks may differ a little, so half of the shorter one is enough. */
+function ranTogether(a: Observation, b: Observation): boolean {
+  const together = Math.min(a.ended_at!, b.ended_at!) - Math.max(a.start_lo, b.start_lo);
+  const shorter = Math.min(a.ended_at! - a.start_lo, b.ended_at! - b.start_lo);
+  return together >= shorter / 2;
+}
 
 /** Null when the two cannot be the same play, otherwise how far apart they are. */
 function distance(a: Observation, b: Observation): number | null {
@@ -35,9 +39,7 @@ function distance(a: Observation, b: Observation): number | null {
     if (time < exact.start_lo - START_TOLERANCE_MS || time > exact.ended_at + START_TOLERANCE_MS) return null;
     return Math.min(Math.abs(time - exact.start_lo), Math.abs(time - exact.ended_at));
   }
-  if (a.ended_at !== null && b.ended_at !== null && Math.max(a.start_lo - b.ended_at, b.start_lo - a.ended_at) > MEASURED_GAP_MS) {
-    return null;
-  }
+  if (a.ended_at !== null && b.ended_at !== null && !ranTogether(a, b)) return null;
   const gap = Math.max(a.start_lo - b.start_hi, b.start_lo - a.start_hi, 0);
   if (gap > START_TOLERANCE_MS) return null;
   return Math.min(Math.abs(a.start_lo - b.start_lo), Math.abs(a.start_hi - b.start_hi));
@@ -198,8 +200,10 @@ export function rebuildListens(db: Database, personId: number, trackIds: Iterabl
     for (const play of groupPlays(observations) as TimedObservation[][]) {
       const main = play[0]!;
       const duration = main.duration_ms ?? fallback;
-      const measured = play.find((o) => o.played_ms !== null)?.played_ms ?? null;
-      const played = measured !== null && duration !== null ? Math.min(measured, duration) : measured;
+      const source = play.find((o) => o.played_ms !== null);
+      const measured = source?.played_ms ?? null;
+      // Playback Reporting may count pauses. The plugins do not, so with them more than the full length means seeking back.
+      const played = source?.feed === "jellyfin-reporting" && duration !== null ? Math.min(measured!, duration) : measured;
       insert.run(
         personId, trackId, main.item_id, main.start_hi, played ?? duration, measured === null ? 1 : 0,
         countsAsListen(played, duration) ? 1 : 0, play.map((o) => o.feed).sort().join(","),

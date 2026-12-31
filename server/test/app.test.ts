@@ -251,6 +251,19 @@ test("a track length learnt from someone else's play updates earlier plays", asy
   expect((await call("me", { cookie })).body.history.listens).toBe(1);
 });
 
+test("a play without a title is kept, and seeking back counts in full", async () => {
+  const cookie = await login("navidrome", "sam", "pw");
+  await users({ sam: "k-sam" });
+  await send("navidrome", [live({ playedMs: 260_000, item: { ...item, title: " " } })]);
+  expect((await call("listens", { cookie })).body.listens.map((l: any) => [l.title, l.playedMs])).toEqual([["Unknown title", 260_000]]);
+});
+
+test("a bad track length never costs the play", async () => {
+  const lengths = [-1, 0, 9e12, "3:20", null, {}];
+  const { body } = await send("navidrome", lengths.map((durationMs, n) => live({ id: `d${n}`, item: { ...item, id: `d${n}`, durationMs } })));
+  expect([body.added, body.rejected]).toEqual([6, []]);
+});
+
 test("impossible times are refused", async () => {
   const { body } = await send("navidrome", [
     live({ startedAt: undefined, endedAt: T, playedMs: 1000 }), live({ playedMs: 1e300 }), live({ endedAt: T - 1 }), live({ id: "\ud800" }),

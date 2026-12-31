@@ -23,6 +23,7 @@ function History({ history }: { history: Me["history"] }) {
       {history.estimated > 0 && (
         <p class="soft">{count(history.estimated, "listen has", "listens have")} an estimated length, because the server did not record it</p>
       )}
+      {history.untimed > 0 && <p class="soft">{count(history.untimed, "listen has", "listens have")} an unknown length</p>}
       {history.uncertain > 0 && (
         <p class="soft">{count(history.uncertain, "track", "tracks")} could match more than one song, so kept separate</p>
       )}
@@ -33,7 +34,12 @@ function History({ history }: { history: Me["history"] }) {
 function App() {
   const [setup, setSetup] = useState<Setup | null>(null);
   const [me, showMe] = useState<Me | null>(null);
+  // Counts what was shown, so an answer to an older question is not shown over it.
+  const shown = useRef(0);
+  const [stale, setStale] = useState(false);
   const setMe = (next: Me | null) => {
+    shown.current++;
+    setStale(false);
     setViewer(next);
     showMe(next);
   };
@@ -73,9 +79,20 @@ function App() {
     if (!signedIn) return;
     const refresh = () => {
       if (document.visibilityState !== "visible") return;
-      const shown = me.viewer;
-      // Leave the page alone if someone else has signed in. Its next action will say so.
-      api<Me>("me").then((m) => m.viewer === shown && setMe(m), (e) => e instanceof ApiError && e.signedOut && setMe(null));
+      const asked = shown.current;
+      api<Me>("me").then(
+        (m) => {
+          // Leave the page alone if someone else has signed in. Its next action will say so.
+          if (asked === shown.current && m.viewer === me.viewer) setMe(m);
+        },
+        (e) => {
+          if (asked !== shown.current) return;
+          if (e instanceof ApiError && e.signedOut) {
+            setMe(null);
+            setError(e.message);
+          } else setStale(true);
+        },
+      );
     };
     const timer = setInterval(refresh, 60_000);
     document.addEventListener("visibilitychange", refresh);
@@ -129,6 +146,7 @@ function App() {
         <button onClick={() => act(async () => { await api("logout", {}); return null; })}>Sign out</button>
       </header>
       {error && <p class="error" role="alert">{error}</p>}
+      {stale && <p class="soft" role="status">backspin cannot be reached, so this may be out of date.</p>}
       <History history={me.history} />
       <section>
         <h2>Connected accounts</h2>

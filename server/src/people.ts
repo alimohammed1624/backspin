@@ -17,7 +17,7 @@ function newPerson(db: Database): number {
   return Number(db.query("INSERT INTO persons (created_at) VALUES (?)").run(Date.now()).lastInsertRowid);
 }
 
-const accountById = (db: Database, id: number) => db.query<Account, [number]>("SELECT * FROM accounts WHERE id = ?").get(id)!;
+export const accountById = (db: Database, id: number) => db.query<Account, [number]>("SELECT * FROM accounts WHERE id = ?").get(id)!;
 
 function newAccount(db: Database, server: ServerKind, userId: string | null, username: string | null): Account {
   const { lastInsertRowid } = db

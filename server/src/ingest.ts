@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import type { ServerKind } from "./config.ts";
 import { rebuildListens, rematch } from "./listens.ts";
+import { UNKNOWN_TITLE } from "./normalize.ts";
 import { accountForPlay, type PluginUser, updatePluginUsers } from "./people.ts";
 
 export interface ItemInput {
@@ -89,12 +90,13 @@ const ISRC = /^[A-Z]{2}[A-Z0-9]{3}\d{7}$/;
 
 export function parseItem(value: unknown): ItemInput {
   const item = fields(value, "item");
-  const duration = optionalMs(item, "durationMs");
+  const duration = typeof item.durationMs === "number" ? Math.round(item.durationMs) : null;
   const mbid = optionalText(item, "mbid")?.toLowerCase() ?? "";
   const isrc = optionalText(item, "isrc")?.toUpperCase().replace(/[-\s]/g, "") ?? "";
   return {
     id: required(exactText(item, "id"), "item.id"),
-    title: required(optionalText(item, "title"), "item.title"),
+    // The file may not have been scanned yet. A later report brings the title.
+    title: optionalText(item, "title") ?? UNKNOWN_TITLE,
     artist: optionalText(item, "artist") ?? optionalText(item, "albumArtist") ?? "Unknown artist",
     albumArtist: optionalText(item, "albumArtist"),
     album: optionalText(item, "album"),

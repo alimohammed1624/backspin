@@ -11,7 +11,7 @@ export interface Me {
   viewer: number;
   /** `current` signed in here. `waiting` has no plays yet, because its plugin has not named this user. */
   accounts: { server: ServerKind; username: string | null; current: boolean; waiting: boolean }[];
-  history: { listens: number; skips: number; first: number | null; last: number | null; estimated: number; uncertain: number };
+  history: { listens: number; skips: number; first: number | null; last: number | null; estimated: number; untimed: number; uncertain: number };
 }
 
 export class ApiError extends Error {

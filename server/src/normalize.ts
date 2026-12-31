@@ -19,6 +19,9 @@ export const normalize = remember((text) => {
     .replace(/(\p{Script=Latin})[\u0300-\u036f]+/gu, "$1")
     .normalize("NFC")
     .toLowerCase()
+    // "Prelude in C#" is another piece than "Prelude in C".
+    .replace(/\b([a-g]) ?[#♯]/g, "$1 sharp ")
+    .replace(/\b([a-g]) ?♭/g, "$1 flat ")
     .replace(/&/g, " and ")
     .replace(/['’`]/g, "");
   const words = base.replace(/[^\p{L}\p{M}\p{N}]+/gu, " ").trim();
@@ -43,6 +46,12 @@ export const titleKey = remember((title) => {
 
 const NOBODY = new Set(["", "unknown", "unknown artist", "various", "various artists", "va"]);
 
+export const UNKNOWN_TITLE = "Unknown title";
+
+/** Titles that many albums use for different tracks. */
+const GENERIC = /^(?:intro(?:duction)?|outro|interludes?|skits?|prelude|overture|untitled|hidden track|bonus track|track \d+|\d+)$/;
+export const isGenericTitle = (title: string) => GENERIC.test(titleKey(title));
+
 /** Null when the name says nothing about who made the track. */
 export function artistKey(artist: string | null): string | null {
   const key = primaryArtist(artist ?? "");
@@ -55,13 +64,14 @@ const primaryArtist = remember((artist) => {
 
 const JOINING_WORDS = new Set(["and", "the", "feat", "ft", "featuring", "with", "various", "artists", "unknown", "artist"]);
 const creditsOf = remember((json) => {
-  const [artist, title] = JSON.parse(json) as [string, string];
+  const [artist, albumArtist, title] = JSON.parse(json) as [string, string, string];
   const guests = [...title.matchAll(FEATURING)].map((m) => m[1] ?? m[2] ?? "");
-  return new Set([artist, ...guests].flatMap((name) => normalize(name).split(" ")).filter((w) => w && !JOINING_WORDS.has(w)));
+  return new Set([artist, albumArtist, ...guests].flatMap((name) => normalize(name).split(" ")).filter((w) => w && !JOINING_WORDS.has(w)));
 });
 
-/** Every name word credited on a track, wherever the guests are written. */
-export const creditWords = (artist: string, title: string): Set<string> => creditsOf(JSON.stringify([artist, title]));
+/** Every name word credited on a track, wherever the names are written. */
+export const creditWords = (i: { artist: string; album_artist: string | null; title: string }): Set<string> =>
+  creditsOf(JSON.stringify([i.artist, i.album_artist ?? "", i.title]));
 
 const ALTERNATE =
   /\b(?:live|(?:in|en) concert|en (?:vivo|directo)|ao vivo|unplugged|acoustic|orchestral|a ?cappella|remix(?:es|ed)?|mixes|edits?|extended|dub|mono|demos?|instrumentals?|karaoke|sessions?)\b/;
