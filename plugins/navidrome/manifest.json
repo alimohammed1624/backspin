@@ -1,0 +1,48 @@
+{
+  "name": "backspin",
+  "author": "backspin contributors",
+  "version": "0.1.0",
+  "description": "Sends plays and scrobble history to your own backspin service",
+  "website": "https://github.com/alimohammed1624/backspin",
+  "config": {
+    "schema": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string",
+          "title": "backspin address",
+          "description": "As Navidrome reaches it, for example http://backspin:4680",
+          "pattern": "^https?://.+"
+        },
+        "token": {
+          "type": "string",
+          "title": "Plugin token",
+          "description": "The same value as BACKSPIN_NAVIDROME_TOKEN",
+          "minLength": 24
+        }
+      },
+      "required": ["url", "token"]
+    },
+    "uiSchema": {
+      "type": "VerticalLayout",
+      "elements": [
+        { "type": "Control", "scope": "#/properties/url" },
+        { "type": "Control", "scope": "#/properties/token", "options": { "format": "password" } }
+      ]
+    }
+  },
+  "permissions": {
+    "http": {
+      "reason": "To reach your backspin service, which is usually on your own network",
+      "requiredHosts": ["*"]
+    },
+    "kvstore": {
+      "reason": "To keep plays safe while backspin is unreachable",
+      "maxSize": "20MB"
+    },
+    "scheduler": { "reason": "To send new scrobbles every minute" },
+    "scrobbleRetriever": { "reason": "To read scrobble history" },
+    "subsonicapi": { "reason": "To look up the details of played songs" },
+    "users": { "reason": "To know whose plays are whose" }
+  }
+}
