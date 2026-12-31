@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { Change, Ranked, Rewind } from "../src/rewind.ts";
-import { api, ApiError, type Me } from "./api.ts";
+import { api, ApiError, type Me, serverName, type ServerKind } from "./api.ts";
 import { addDays, count, localDay, showDay, showLength, showRange, showShortDay, zone } from "./format.ts";
+import type { PlaylistState } from "../src/playlists.ts";
 import { RecordChart } from "./record.tsx";
 
 interface Dates {
@@ -141,6 +142,78 @@ function Stories({ rewind }: { rewind: Rewind }) {
   );
 }
 
+function SavePlaylist({ me, rewind }: { me: Me; rewind: Rewind }) {
+  const { from, to } = rewind;
+  const suggested = `Rewind ${showRange(from, to)}`;
+  const [name, setName] = useState(suggested);
+  const [server, setServer] = useState<ServerKind>(me.accounts[0]!.server);
+  const [playlist, setPlaylist] = useState<PlaylistState | null>(null);
+  const [error, setError] = useState("");
+  const turn = useRef(0);
+  useEffect(() => {
+    // Another period is another playlist.
+    turn.current++;
+    setName(suggested);
+    setPlaylist(null);
+    setError("");
+    return () => void turn.current++;
+  }, [from, to]);
+
+  const busy = playlist !== null && (playlist.state === "looking" || playlist.state === "saving");
+  const save = async (event: Event) => {
+    event.preventDefault();
+    if (busy) return;
+    const mine = ++turn.current;
+    setError("");
+    try {
+      let state = await api<PlaylistState>("playlist", { server, name, from, to, timezone: zone });
+      while (mine === turn.current) {
+        setPlaylist(state);
+        if (state.state === "done" || state.state === "failed") break;
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        state = await api<PlaylistState>(`playlist?id=${state.id}`);
+      }
+    } catch (e) {
+      if (mine !== turn.current) return;
+      setPlaylist(null);
+      setError((e as Error).message);
+    }
+  };
+  return (
+    <section>
+      <h2>Take it with you</h2>
+      <p>Save the most played tracks of this period as a private playlist.</p>
+      <form onSubmit={save}>
+        {me.accounts.length > 1 && (
+          <div class="choices" role="group" aria-label="Save to">
+            {me.accounts.map((a) => (
+              <button type="button" key={a.server} disabled={busy} aria-pressed={a.server === server} onClick={() => { setServer(a.server); setPlaylist(null); setError(""); }}>
+                {serverName[a.server]}
+              </button>
+            ))}
+          </div>
+        )}
+        <label>Playlist name<input value={name} maxLength={100} required onInput={(e) => setName(e.currentTarget.value)} /></label>
+        <button class="main" aria-disabled={busy}>{busy ? "Saving…" : `Save to ${serverName[server]}`}</button>
+      </form>
+      <div role="status">
+        {playlist?.state === "done" && (
+          <p>
+            Saved {count(playlist.saved, "track", "tracks")} to “{playlist.name}”. Saving this period again updates it.
+          </p>
+        )}
+        {playlist && playlist.missing.length > 0 && !busy && (
+          <details>
+            <summary>{count(playlist.missing.length, "track is", "tracks are")} not in {serverName[server]}</summary>
+            <ul class="plays">{playlist.missing.map((t) => <li key={t.title + t.artist}><b>{t.title}</b> by {t.artist}</li>)}</ul>
+          </details>
+        )}
+      </div>
+      {(error || playlist?.state === "failed") && <p class="error" role="alert">{error || playlist?.error}</p>}
+    </section>
+  );
+}
+
 function Opening({ rewind }: { rewind: Rewind }) {
   const { totals, previous, knownSince } = rewind;
   const percent = previous && Math.round((totals.listens / previous.listens - 1) * 100);
@@ -227,6 +300,7 @@ export function RewindView({ me, onSignedOut, onSettings }: { me: Me; onSignedOu
               <RankedList title="Albums" items={rewind.top.albums} />
             </div>
             <Stories rewind={rewind} />
+            <div class="stories"><SavePlaylist me={me} rewind={rewind} /></div>
           </>
         )}
       </div>

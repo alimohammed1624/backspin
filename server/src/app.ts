@@ -7,7 +7,9 @@ import { ingest, ingestUsers, Invalid, plainGuid } from "./ingest.ts";
 import { isTimeZone, startOfDay } from "./localtime.ts";
 import { flushToDisk } from "./db.ts";
 import { type Identity, LoginFailed, Logins } from "./logins.ts";
-import { rewind } from "./rewind.ts";
+import { handlePlaylists, playlistState, savePlaylist } from "./playlists.ts";
+import { type Period, rewind } from "./rewind.ts";
+import { readAnswers, Workbench } from "./work.ts";
 import { type Account, accountById, accountForLogin, accountsOf, awaitsPlugin, linkAccount, LinkConflict, newMarker, revisionOf, unlinkAccount } from "./people.ts";
 
 const COOKIE = "backspin_session";
@@ -70,6 +72,8 @@ async function readJson(request: Request, limit: number): Promise<any> {
 
 export function createApp(config: Config, db: Database) {
   const logins = new Logins(config);
+  const workbench = new Workbench(db);
+  handlePlaylists(workbench);
   /** Failed sign-ins and new Quick Connect codes, counted per caller. */
   const attempts = new Map<string, number[]>();
   const tokens = (Object.keys(config.servers) as ServerKind[]).map((kind) => ({
@@ -217,9 +221,8 @@ export function createApp(config: Config, db: Database) {
     return data;
   }
 
-  function rewindFor(request: Request, url: URL): Response {
-    const { person_id } = requireAccount(request);
-    const [from, to, zone] = ["from", "to", "timezone"].map((key) => url.searchParams.get(key) ?? "") as [string, string, string];
+  function readPeriod(value: (key: string) => unknown): Period {
+    const [from, to, zone] = ["from", "to", "timezone"].map((key) => String(value(key) ?? "")) as [string, string, string];
     if (!isTimeZone(zone)) throw new HttpError(400, "Unknown timezone");
     const start = startOfDay(from, zone);
     // Up to the first moment of the day after the last one.
@@ -227,7 +230,7 @@ export function createApp(config: Config, db: Database) {
     const end = last === null ? null : startOfDay(new Date(last + 86_400_000).toISOString().slice(0, 10), zone);
     if (start === null || end === null) throw new HttpError(400, "Give both dates as YYYY-MM-DD");
     if (start >= end) throw new HttpError(400, "The first day must come before the last");
-    return json(rewind(db, person_id, { from, to, start, end, zone }));
+    return { from, to, start, end, zone };
   }
 
   async function api(request: Request, url: URL, caller: string): Promise<Response> {
@@ -236,6 +239,14 @@ export function createApp(config: Config, db: Database) {
     if (route === "POST /api/plugin/plays") {
       const server = pluginServer(request);
       return json(ingest(db, server, await readJson(request, MAX_INGEST_BYTES)));
+    }
+    if (route === "POST /api/plugin/work") {
+      const server = pluginServer(request);
+      const body = await readJson(request, MAX_INGEST_BYTES);
+      const answers = readAnswers(body);
+      if (answers.length) db.transaction(() => workbench.finish(server, answers)).immediate();
+      const seconds = typeof body.waitSeconds === "number" ? Math.min(Math.max(body.waitSeconds, 0), 25) : 0;
+      return json({ work: await workbench.collect(server, seconds * 1000, request.signal) });
     }
     if (route === "POST /api/plugin/users") {
       return json(ingestUsers(db, pluginServer(request), await readJson(request, MAX_INGEST_BYTES)));
@@ -251,7 +262,28 @@ export function createApp(config: Config, db: Database) {
       case "GET /api/me":
         return json(describe(requireAccount(request)));
       case "GET /api/rewind":
-        return rewindFor(request, url);
+        return json(rewind(db, requireAccount(request).person_id, readPeriod((key) => url.searchParams.get(key))));
+      case "GET /api/playlist": {
+        const state = playlistState(db, requireAccount(request).person_id, Number(url.searchParams.get("id")));
+        if (!state) throw new HttpError(404, "Not found");
+        return json(state);
+      }
+      case "POST /api/playlist": {
+        const before = requireViewer(request);
+        const body = await readJson(request, MAX_FORM_BYTES);
+        const viewer = stillViewer(request, before);
+        const server = serverOf(body?.server);
+        const period = readPeriod((key) => body?.[key]);
+        const name = typeof body?.name === "string" ? body.name.trim().slice(0, 100) : "";
+        if (!name) throw new HttpError(400, "Give the playlist a name");
+        const account = accountsOf(db, viewer.person_id).find((a) => a.server === server);
+        if (!account) throw new HttpError(409, "Connect that account first");
+        const problem = workbench.problem(account);
+        if (problem) throw new HttpError(409, problem);
+        const state = db.transaction(() => savePlaylist(db, workbench, account, period, name)).immediate();
+        if (!state) throw new HttpError(409, "Nothing was played in this period");
+        return json(state);
+      }
       case "GET /api/listens":
         return listens(request, url);
       case "POST /api/login":
@@ -340,9 +372,11 @@ export function createApp(config: Config, db: Database) {
     const url = new URL(request.url);
     try {
       if (!url.pathname.startsWith("/api/")) return await page(request, url);
+      const changes = () => db.query<{ n: number }, []>("SELECT total_changes() n").get()!.n;
+      const before = changes();
       const response = await api(request, url, caller);
       // Whoever sent something may forget it once we say yes, so it has to be safe by then.
-      if (request.method === "POST") await flushToDisk(db);
+      if (request.method === "POST" && changes() !== before) await flushToDisk(db);
       return response;
     } catch (error) {
       if (error instanceof SignedOut) return json({ error: error.message, signedOut: true }, 401);

@@ -112,7 +112,10 @@ func lookUp(username, id string) (item, error) {
 	if err := subsonic("getSong", username, url.Values{"id": {id}}, &answer); err != nil {
 		return item{}, err
 	}
-	s := answer.Song
+	return answer.Song.item(), nil
+}
+
+func (s song) item() item {
 	result := item{
 		ID: s.ID, Title: s.Title, Artist: s.Artist, AlbumArtist: s.DisplayAlbumArtist, Album: s.Album,
 		DurationMs: s.Duration * 1000, MBID: s.MusicBrainzID,
@@ -124,7 +127,7 @@ func lookUp(username, id string) (item, error) {
 	if len(s.ISRC) == 1 {
 		result.ISRC = s.ISRC[0]
 	}
-	return result, nil
+	return result
 }
 
 // --- Measured plays

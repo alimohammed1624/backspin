@@ -109,6 +109,38 @@ const MIGRATIONS = [
   CREATE INDEX listens_person_track ON listens(person_id, track_id);
   CREATE INDEX listens_track ON listens(track_id);
   `,
+  `
+  -- Requests waiting for a plugin to collect them. Deleted once answered.
+  CREATE TABLE work (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    server TEXT NOT NULL,
+    account_id INTEGER NOT NULL REFERENCES accounts(id),
+    kind TEXT NOT NULL,
+    subject INTEGER NOT NULL,
+    payload TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    taken_at INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE INDEX work_server ON work(server, id);
+
+  -- One per account and period, so saving a rewind again updates its playlist.
+  CREATE TABLE playlists (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id INTEGER NOT NULL REFERENCES accounts(id),
+    from_day TEXT NOT NULL,
+    to_day TEXT NOT NULL,
+    name TEXT NOT NULL,
+    -- The server's own ID, once it exists.
+    external_id TEXT,
+    state TEXT NOT NULL,
+    error TEXT,
+    tracks TEXT NOT NULL,
+    missing TEXT NOT NULL DEFAULT '[]',
+    saved INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL,
+    UNIQUE (account_id, from_day, to_day)
+  );
+  `,
 ];
 
 export function openDatabase(path: string): Database {

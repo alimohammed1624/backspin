@@ -149,7 +149,7 @@ public sealed class PlayRecorder(ISessionManager sessions, Outbox outbox, ILogge
 
     private static string Id(Audio audio) => audio.Id.ToString("N");
 
-    private static ItemInfo Describe(Audio audio) => new()
+    internal static ItemInfo Describe(Audio audio) => new()
     {
         Id = Id(audio),
         Title = string.IsNullOrWhiteSpace(audio.Name) ? "Unknown title" : audio.Name,
