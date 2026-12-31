@@ -25,7 +25,7 @@ public sealed class PlayRecorder(ISessionManager sessions, Outbox outbox, ILogge
                     outbox.Add(listening.Finish());
                 }
 
-                return _active.Values.SelectMany(listening => listening.Finish()).ToList();
+                return _active.Values.SelectMany(listening => listening.SoFar(Now())).ToList();
             }
         };
         sessions.PlaybackStart += OnStart;

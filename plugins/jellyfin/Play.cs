@@ -74,13 +74,15 @@ public class Listening(ItemInfo item, IReadOnlyList<UserRef> users, string? clie
 
     private long Remaining => Item.DurationMs is long duration ? Math.Max(0, duration - _position) : 10 * Minute;
 
+    private bool IsSilent(long now) => now - _last > (_reportsProgress ? Minute : Remaining + Minute);
+
     /// <param name="position">Where the player is now, or null if it did not say.</param>
     public void Advance(long now, long? position, bool playing)
     {
         if (_playing && now > _last)
         {
             var elapsed = now - _last;
-            if (position is null && elapsed > (_reportsProgress ? Minute : Remaining + Minute))
+            if (position is null && IsSilent(now))
             {
                 // The player went away at some point nobody knows, so only what it reported counts.
                 return;
@@ -99,6 +101,13 @@ public class Listening(ItemInfo item, IReadOnlyList<UserRef> users, string? clie
         _reportsProgress |= position > _position;
         _position = position ?? _position;
         _playing = playing;
+    }
+
+    /// <summary>The play as it would be if it ended right now. Nothing changes, because it probably goes on.</summary>
+    public IEnumerable<Play> SoFar(long now)
+    {
+        var unreported = _playing && !IsSilent(now) ? Math.Clamp(now - _last, 0, Remaining) : 0;
+        return Finish().Select(play => play with { EndedAt = _last + unreported, PlayedMs = PlayedMs + unreported });
     }
 
     public IEnumerable<Play> Finish() => users.Select((user, n) => new Play
