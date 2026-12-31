@@ -406,7 +406,8 @@ export function createApp(config: Config, db: Database) {
       const before = changes();
       const response = await api(request, url, caller);
       // Whoever sent something may forget it once we say yes, so it has to be safe by then.
-      if (request.method === "POST" && changes() !== before) await flushToDisk(db);
+      // Work can simply be asked for again, and someone is waiting for it.
+      if (request.method === "POST" && url.pathname !== "/api/plugin/work" && changes() !== before) await flushToDisk(db);
       return response;
     } catch (error) {
       if (error instanceof SignedOut) return json({ error: error.message, signedOut: true }, 401);

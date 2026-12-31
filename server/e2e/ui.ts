@@ -77,11 +77,11 @@ try {
   await page.getByText("How to read this, and the numbers").focus();
   await page.keyboard.press("Enter");
   await page.getByRole("region", { name: "Listens by time" }).waitFor();
-  await page.getByLabel("From").fill("2020-01-01");
-  await page.getByLabel("To").fill("2020-01-31");
+  await page.getByLabel("From", { exact: true }).fill("2020-01-01");
+  await page.getByLabel("To", { exact: true }).fill("2020-01-31");
   await see("No listens in January 1 – 31, 2020");
   await see("Your known history begins on June 1, 2026");
-  await page.getByLabel("To").fill("2019-01-31");
+  await page.getByLabel("To", { exact: true }).fill("2019-01-31");
   await page.getByRole("alert").filter({ hasText: "The first day comes after the last" }).waitFor();
   step("the record answers to pointer and keyboard, and empty or impossible periods are explained");
   await openSettings();

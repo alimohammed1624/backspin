@@ -31,12 +31,15 @@ export function ContinueView({ onSignedOut }: { onSignedOut: (error: Error) => v
     setError("");
     try {
       let places = await api<Places>("queues", {});
-      // Plugins answer within seconds. After that, show whoever did.
-      for (let n = 0; n < 40 && open.current && mine === turn.current; n++) {
+      // Plugins usually answer within seconds, but a busy server can take a while.
+      for (let n = 0; n < 180 && open.current && mine === turn.current; n++) {
         setFound(places);
         if (!places.waiting.length) break;
         await pause(500);
         places = await api<Places>("queues");
+      }
+      if (open.current && mine === turn.current && places.waiting.length) {
+        setError(`${places.waiting.map((s) => serverName[s]).join(" and ")} did not answer. Check that the plugin is running, then look again.`);
       }
     } catch (e) {
       guard(e);
@@ -136,7 +139,7 @@ export function ContinueView({ onSignedOut }: { onSignedOut: (error: Error) => v
                 </button>
               ))}
             </div>
-            {!others.length && <p class="soft">No other device can take it. Open Jellyfin on the one you want to use, then look again.</p>}
+            {!others.length && found!.waiting.length === 0 && <p class="soft">No other device can take it. Open Jellyfin on the one you want to use, then look again.</p>}
           </section>
         );
       })}
