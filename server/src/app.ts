@@ -1,0 +1,247 @@
+import type { Database } from "bun:sqlite";
+import { createHash, timingSafeEqual } from "node:crypto";
+import { join, normalize as normalizePath } from "node:path";
+import type { Config, ServerKind } from "./config.ts";
+import { ingest, Invalid } from "./ingest.ts";
+import { type Identity, LoginFailed, Logins } from "./logins.ts";
+import { accountsOf, linkAccount, LinkConflict, resolveAccount, unlinkAccount } from "./people.ts";
+
+const COOKIE = "backspin_session";
+const SESSION_MS = 90 * 86_400_000;
+const ATTEMPTS = 10;
+const ATTEMPT_WINDOW_MS = 5 * 60_000;
+const MAX_INGEST_BYTES = 8 * 1024 * 1024;
+const MAX_FORM_BYTES = 16 * 1024;
+
+class HttpError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message);
+  }
+}
+
+const sha256 = (text: string) => createHash("sha256").update(text).digest();
+const json = (value: unknown, status = 200, headers: Record<string, string> = {}) =>
+  Response.json(value, { status, headers: { "Cache-Control": "no-store", ...headers } });
+
+const PAGE_HEADERS = {
+  "Content-Security-Policy":
+    "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+  "X-Content-Type-Options": "nosniff",
+  "Referrer-Policy": "same-origin",
+};
+
+async function readJson(request: Request, limit: number): Promise<any> {
+  if (!/^application\/json\b/i.test(request.headers.get("Content-Type") ?? "")) throw new HttpError(415, "Send JSON");
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for await (const chunk of request.body ?? []) {
+    size += chunk.byteLength;
+    if (size > limit) throw new HttpError(413, "Request is too large");
+    chunks.push(chunk);
+  }
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  } catch {
+    throw new HttpError(400, "Request is not valid JSON");
+  }
+}
+
+export function createApp(config: Config, db: Database) {
+  const logins = new Logins(config);
+  const attempts = new Map<string, { count: number; resets: number }>();
+  const tokens = (Object.keys(config.servers) as ServerKind[]).map((kind) => ({
+    kind, hash: sha256(config.servers[kind]!.token),
+  }));
+
+  const sessionToken = (request: Request) =>
+    request.headers.get("Cookie")?.match(new RegExp(`(?:^|;\\s*)${COOKIE}=([\\w-]+)`))?.[1];
+
+  function currentPerson(request: Request): number | null {
+    const token = sessionToken(request);
+    if (!token) return null;
+    return (
+      db
+        .query<{ person_id: number }, [string, number]>("SELECT person_id FROM sessions WHERE token_hash = ? AND expires_at > ?")
+        .get(sha256(token).toString("hex"), Date.now())?.person_id ?? null
+    );
+  }
+
+  function requirePerson(request: Request): number {
+    const person = currentPerson(request);
+    if (person === null) throw new HttpError(401, "Sign in first");
+    return person;
+  }
+
+  const cookie = (value: string, maxAge: number) =>
+    `${COOKIE}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${config.secureCookies ? "; Secure" : ""}`;
+
+  function endSession(request: Request) {
+    const token = sessionToken(request);
+    if (token) db.query("DELETE FROM sessions WHERE token_hash = ?").run(sha256(token).toString("hex"));
+  }
+
+  function limitAttempts(key: string) {
+    const now = Date.now();
+    for (const [k, a] of attempts) if (a.resets < now) attempts.delete(k);
+    const entry = attempts.get(key) ?? { count: 0, resets: now + ATTEMPT_WINDOW_MS };
+    if (++entry.count > ATTEMPTS) throw new HttpError(429, "Too many attempts. Wait a few minutes and try again");
+    attempts.set(key, entry);
+  }
+
+  /** With `linkTo`, adds the account to that person. Otherwise starts a session as the account's person. */
+  function completeLogin(request: Request, server: ServerKind, who: Identity, linkTo: number | null): Response {
+    const personId = db
+      .transaction(() => {
+        const account = resolveAccount(db, server, who);
+        if (linkTo === null) return account.person_id;
+        linkAccount(db, linkTo, account);
+        return linkTo;
+      })
+      .immediate();
+    if (linkTo !== null) return json(describe(personId));
+    endSession(request);
+    db.query("DELETE FROM sessions WHERE expires_at < ?").run(Date.now());
+    const token = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url");
+    db.query("INSERT INTO sessions VALUES (?, ?, ?)").run(sha256(token).toString("hex"), personId, Date.now() + SESSION_MS);
+    return json(describe(personId), 200, { "Set-Cookie": cookie(token, SESSION_MS / 1000) });
+  }
+
+  function describe(personId: number) {
+    const totals = db
+      .query<{ listens: number; skips: number; first: number | null; last: number | null; estimated: number }, [number]>(
+        `SELECT coalesce(sum(counted), 0) listens, coalesce(sum(1 - counted), 0) skips, min(started_at) first,
+           max(started_at) last, coalesce(sum(estimated AND counted), 0) estimated FROM listens WHERE person_id = ?`,
+      )
+      .get(personId)!;
+    const { n: uncertain } = db
+      .query<{ n: number }, [number]>(
+        `SELECT count(DISTINCT i.id) n FROM observations o JOIN items i ON i.id = o.item_id WHERE o.person_id = ? AND i.uncertain`,
+      )
+      .get(personId)!;
+    return {
+      accounts: accountsOf(db, personId).map((a) => ({ server: a.server, username: a.username })),
+      history: { ...totals, uncertain },
+    };
+  }
+
+  function serverOf(value: unknown): ServerKind {
+    if ((value === "navidrome" || value === "jellyfin") && config.servers[value]) return value;
+    throw new HttpError(400, "Unknown server");
+  }
+
+  function pluginServer(request: Request): ServerKind {
+    const given = sha256(request.headers.get("Authorization")?.match(/^Bearer (.+)$/i)?.[1] ?? "");
+    const match = tokens.find((t) => timingSafeEqual(t.hash, given));
+    if (!match) throw new HttpError(401, "Unknown plugin token");
+    return match.kind;
+  }
+
+  function listens(request: Request, url: URL): Response {
+    const person = requirePerson(request);
+    const number = (key: string, fallback: number) => {
+      const raw = url.searchParams.get(key);
+      const value = raw === null || raw === "" ? fallback : Number(raw);
+      if (!Number.isSafeInteger(value)) throw new HttpError(400, `${key} must be a whole number`);
+      return value;
+    };
+    const limit = Math.min(Math.max(number("limit", 100), 1), 1000);
+    const rows = db
+      .query(
+        `SELECT l.started_at startedAt, l.played_ms playedMs, l.estimated, l.counted, l.feeds, l.track_id trackId,
+           i.title, i.artist, i.album
+         FROM listens l JOIN items i ON i.id = l.item_id
+         WHERE l.person_id = ? AND l.started_at >= ? AND l.started_at < ?
+         ORDER BY l.started_at DESC, l.id DESC LIMIT ?`,
+      )
+      .all(person, number("from", 0), number("to", Number.MAX_SAFE_INTEGER), limit) as any[];
+    return json({
+      listens: rows.map((r) => ({ ...r, estimated: !!r.estimated, counted: !!r.counted, feeds: r.feeds.split(",") })),
+    });
+  }
+
+  async function api(request: Request, url: URL): Promise<Response> {
+    const route = `${request.method} ${url.pathname}`;
+    if (route === "GET /api/health") return json({ ok: true });
+    if (route === "POST /api/plugin/plays") {
+      const server = pluginServer(request);
+      return json(ingest(db, server, await readJson(request, MAX_INGEST_BYTES)));
+    }
+
+    // Browser routes. A page on another site must not be able to act for the viewer.
+    if (request.method !== "GET" && request.headers.get("Sec-Fetch-Site") === "cross-site") {
+      throw new HttpError(403, "Request came from another site");
+    }
+    switch (route) {
+      case "GET /api/setup":
+        return json({ servers: Object.keys(config.servers), quickConnect: await logins.quickConnectEnabled() });
+      case "GET /api/me":
+        return json(describe(requirePerson(request)));
+      case "GET /api/listens":
+        return listens(request, url);
+      case "POST /api/login":
+      case "POST /api/link": {
+        const linkTo = route.endsWith("/link") ? requirePerson(request) : null;
+        const body = await readJson(request, MAX_FORM_BYTES);
+        const server = serverOf(body?.server);
+        const { username, password } = body;
+        if (typeof username !== "string" || !username.trim() || typeof password !== "string") {
+          throw new HttpError(400, "Enter a username and password");
+        }
+        limitAttempts(`${server}:${username.trim().toLowerCase()}`);
+        return completeLogin(request, server, await logins.password(server, username.trim(), password), linkTo);
+      }
+      case "POST /api/quick-connect":
+        limitAttempts("quick-connect");
+        return json(await logins.startQuickConnect());
+      case "POST /api/quick-connect/finish": {
+        const body = await readJson(request, MAX_FORM_BYTES);
+        const linkTo = body?.link === true ? requirePerson(request) : null;
+        const who = await logins.finishQuickConnect(String(body?.id));
+        return who ? completeLogin(request, "jellyfin", who, linkTo) : json({ waiting: true }, 202);
+      }
+      case "POST /api/logout":
+        endSession(request);
+        return json({ ok: true }, 200, { "Set-Cookie": cookie("", 0) });
+      case "POST /api/unlink": {
+        const person = requirePerson(request);
+        const server = serverOf((await readJson(request, MAX_FORM_BYTES))?.server);
+        const done = db.transaction(() => unlinkAccount(db, person, server)).immediate();
+        if (!done) throw new HttpError(409, "Only a second connected account can be disconnected");
+        return json(describe(person));
+      }
+    }
+    throw new HttpError(404, "Not found");
+  }
+
+  async function page(request: Request, url: URL): Promise<Response> {
+    if (request.method !== "GET" && request.method !== "HEAD") throw new HttpError(405, "Not allowed");
+    let path: string;
+    try {
+      path = normalizePath(decodeURIComponent(url.pathname));
+    } catch {
+      throw new HttpError(400, "Bad address");
+    }
+    const asset = path !== "/" && !path.includes("..") && !path.includes("\0") ? Bun.file(join(config.webDir, path)) : null;
+    if (asset && (await asset.exists())) {
+      const lasting = /-[a-z0-9]{8}\.\w+$/.test(path);
+      return new Response(asset, {
+        headers: { ...PAGE_HEADERS, "Cache-Control": lasting ? "public, max-age=31536000, immutable" : "no-cache" },
+      });
+    }
+    if (/\.\w+$/.test(path)) throw new HttpError(404, "Not found");
+    return new Response(Bun.file(join(config.webDir, "index.html")), { headers: { ...PAGE_HEADERS, "Cache-Control": "no-cache" } });
+  }
+
+  return async function handle(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+    try {
+      return await (url.pathname.startsWith("/api/") ? api(request, url) : page(request, url));
+    } catch (error) {
+      if (error instanceof HttpError || error instanceof LoginFailed) return json({ error: error.message }, error.status);
+      if (error instanceof Invalid) return json({ error: error.message }, 400);
+      if (error instanceof LinkConflict) return json({ error: error.message }, 409);
+      console.error(`${request.method} ${url.pathname} failed:`, error);
+      return json({ error: "Something went wrong" }, 500);
+    }
+  };
+}

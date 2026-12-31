@@ -1,0 +1,30 @@
+:root {
+  --page: #f4f1ea; --ink: #1d1b18; --soft: #625c52; --line: #cfc7b8; --card: #fffdf8;
+  --accent: #b3361b; --on-accent: #fff;
+  font: 17px/1.5 system-ui, sans-serif; color: var(--ink); background: var(--page);
+}
+@media (prefers-color-scheme: dark) {
+  :root { --page: #171513; --ink: #f2ede4; --soft: #aba394; --line: #403a33; --card: #211e1b; --accent: #ff8a66; --on-accent: #1d1b18; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+main { max-width: 40rem; margin: 0 auto; padding: 2rem 1.25rem 4rem; }
+h1 { font-size: 2rem; letter-spacing: -.03em; margin: 0 0 1.5rem; }
+h2 { font-size: 1.15rem; margin: 0 0 .75rem; }
+header { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; }
+section { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 1.25rem; margin-bottom: 1rem; }
+form { display: grid; gap: .9rem; }
+label { display: grid; gap: .3rem; font-weight: 600; }
+input, button { font: inherit; border-radius: 8px; padding: .6rem .8rem; min-height: 44px; }
+input { width: 100%; border: 1px solid var(--soft); background: var(--page); color: var(--ink); }
+button { border: 1px solid var(--soft); background: none; color: var(--ink); cursor: pointer; }
+button.main { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+button:disabled { opacity: .6; cursor: default; }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+.choices { display: flex; flex-wrap: wrap; gap: .5rem; margin-bottom: 1rem; }
+.choices button[aria-pressed="true"] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); font-weight: 600; }
+.row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .5rem 1rem; padding: .5rem 0; }
+.row span { overflow-wrap: anywhere; }
+.soft { color: var(--soft); margin: .25rem 0; }
+.error { color: var(--accent); font-weight: 600; margin: 0; }
+.code { font-size: 2.2rem; font-weight: 700; letter-spacing: .15em; margin: .25rem 0; }

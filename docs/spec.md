@@ -19,8 +19,10 @@ the service leaves work for them to collect.
   Connect is offered when the server allows it.
 - The password is checked once against that server and never stored or logged.
   The service then issues its own session cookie.
-- Signing in to the second server while signed in links both accounts to one
-  person. An account belongs to only one person.
+- A signed-in person can connect their account on the other server by signing in
+  to it from the "Connect" form. A plain sign-in never links accounts.
+- An account belongs to one person, and a person has at most one account per
+  server. Disconnecting an account gives its plays back their own history.
 - Accounts are keyed by server and user ID. Navidrome callbacks carry only a
   username, so that name is resolved to an ID.
 - People see only their own history. There is no shared view.
@@ -70,17 +72,19 @@ Two observations become one listen only when all of these hold:
 2. They come from different feeds. One feed reporting two plays means two plays.
 3. Their possible time ranges overlap, allowing for each source's uncertainty.
 
-Each listen takes at most one observation from each feed, closest match first.
-The most precise source supplies the time and played duration. The result must
-not depend on the order in which data arrived.
+Each listen takes at most one observation from each feed. Plays are paired in
+time order, making as many pairs as possible and then choosing the closest, so a
+track on repeat pairs up correctly. The most precise source supplies the time and
+played duration. The result must not depend on the order in which data arrived.
 
 ## 4. Matching tracks
 
 First match wins:
 
 1. The same server and item ID seen before.
-2. The same file: equal library-relative path, or a shared path ending of at
-   least two parts with the same title.
+2. The same file: the whole library-relative path matches, or a shared path
+   ending of at least two parts with the same title and length. If two files fit
+   equally well, neither is chosen.
 3. MusicBrainz recording ID.
 4. ISRC.
 5. Same normalised title and artist, with durations within 3 seconds.

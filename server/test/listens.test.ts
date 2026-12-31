@@ -1,0 +1,42 @@
+import { expect, test } from "bun:test";
+import { countsAsListen, groupPlays, type Observation } from "../src/listens.ts";
+
+const MIN = 60_000;
+let id = 0;
+const at = (feed: string, lo: number, hi = lo): Observation => ({
+  id: ++id, item_id: 1, feed, source_id: `${feed}${lo}`, start_lo: lo, start_hi: hi, played_ms: null,
+});
+/** Navidrome history: a time that may be the start or the stop of a 4 minute track. */
+const report = (t: number) => at("navidrome-history", t - 4 * MIN, t);
+const sizes = (observations: Observation[]) => groupPlays(observations).map((p) => p.length);
+
+test("one play seen by two feeds is one listen", () => {
+  expect(sizes([at("navidrome-live", 0), report(4 * MIN)])).toEqual([2]);
+  expect(sizes([at("navidrome-live", 0), report(0)])).toEqual([2]);
+});
+
+test("two plays in one feed stay two, even at the same moment", () => {
+  expect(sizes([at("navidrome-live", 0), at("navidrome-live", 1000)])).toEqual([1, 1]);
+});
+
+test("a track on repeat pairs up fully with start or stop times, in any order", () => {
+  for (const offset of [0, 4 * MIN]) {
+    const plays = [0, 1, 2, 3, 4].flatMap((n) => [at("navidrome-live", n * 4 * MIN), report(n * 4 * MIN + offset)]);
+    for (const order of [plays, [...plays].reverse(), [...plays].sort((a, b) => (a.id * 7) % 11 - (b.id * 7) % 11)]) {
+      expect(sizes(order)).toEqual([2, 2, 2, 2, 2]);
+    }
+  }
+});
+
+test("plays far apart are separate, and three feeds can agree", () => {
+  expect(sizes([at("navidrome-live", 0), report(20 * MIN)])).toEqual([1, 1]);
+  expect(sizes([at("jellyfin-live", 0), at("jellyfin-reporting", 5000), at("spotify", 9000)])).toEqual([3]);
+});
+
+test("what counts as a listen", () => {
+  expect(countsAsListen(29_999, 200_000)).toBe(false);
+  expect(countsAsListen(30_000, 200_000)).toBe(true);
+  expect(countsAsListen(20_000, 40_000)).toBe(true);
+  expect(countsAsListen(19_000, 40_000)).toBe(false);
+  expect(countsAsListen(null, null)).toBe(true);
+});

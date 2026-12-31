@@ -1,0 +1,113 @@
+import { render } from "preact";
+import { useEffect, useState } from "preact/hooks";
+import { api, ApiError, type Me, serverName, type ServerKind, type Setup } from "./api.ts";
+import { Login } from "./login.tsx";
+
+const day = (ms: number) => new Date(ms).toLocaleDateString(undefined, { dateStyle: "long" });
+const count = (n: number, one: string, many: string) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
+
+function History({ history }: { history: Me["history"] }) {
+  if (history.first === null) {
+    return (
+      <section>
+        <h2>Your history</h2>
+        <p class="soft">Nothing here yet. Plays appear once a server plugin is sending them.</p>
+      </section>
+    );
+  }
+  return (
+    <section>
+      <h2>Your history</h2>
+      <p>{count(history.listens, "listen", "listens")} since {day(history.first)}</p>
+      {history.skips > 0 && <p class="soft">{count(history.skips, "skip", "skips")}, not counted as listens</p>}
+      {history.estimated > 0 && (
+        <p class="soft">{count(history.estimated, "listen has", "listens have")} an estimated length, because the server did not record it</p>
+      )}
+      {history.uncertain > 0 && (
+        <p class="soft">{count(history.uncertain, "track", "tracks")} could match more than one song, so kept separate</p>
+      )}
+    </section>
+  );
+}
+
+function App() {
+  const [setup, setSetup] = useState<Setup | null>(null);
+  const [me, setMe] = useState<Me | null>(null);
+  const [error, setError] = useState("");
+
+  const load = async () => {
+    setError("");
+    try {
+      const [s, m] = await Promise.all([
+        api<Setup>("setup"),
+        api<Me>("me").catch((e) => {
+          if (e instanceof ApiError && e.status === 401) return null;
+          throw e;
+        }),
+      ]);
+      setMe(m);
+      setSetup(s);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+  useEffect(() => void load(), []);
+
+  const act = async (work: () => Promise<Me | null>) => {
+    setError("");
+    try {
+      setMe(await work());
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 401) setMe(null);
+      setError((e as Error).message);
+    }
+  };
+
+  if (!setup) {
+    return (
+      <>
+        <h1>backspin</h1>
+        {error ? <><p class="error" role="alert">{error}</p><button onClick={load}>Try again</button></> : <p class="soft">Loading…</p>}
+      </>
+    );
+  }
+  if (!me) {
+    return (
+      <>
+        <h1>backspin</h1>
+        {error && <p class="error" role="alert">{error}</p>}
+        <Login setup={setup} servers={setup.servers} onDone={setMe} />
+      </>
+    );
+  }
+
+  const connected = new Set(me.accounts.map((a) => a.server));
+  const available = setup.servers.filter((s) => !connected.has(s));
+  const disconnect = (server: ServerKind) => {
+    if (confirm(`Disconnect ${serverName[server]}? Its plays become a separate history again.`)) {
+      void act(() => api<Me>("unlink", { server }));
+    }
+  };
+  return (
+    <>
+      <header>
+        <h1>backspin</h1>
+        <button onClick={() => act(async () => { await api("logout", {}); return null; })}>Sign out</button>
+      </header>
+      {error && <p class="error" role="alert">{error}</p>}
+      <History history={me.history} />
+      <section>
+        <h2>Connected accounts</h2>
+        {me.accounts.map((a) => (
+          <div class="row" key={a.server}>
+            <span>{serverName[a.server]}: {a.username ?? "unknown name"}</span>
+            {me.accounts.length > 1 && <button onClick={() => disconnect(a.server)}>Disconnect {serverName[a.server]}</button>}
+          </div>
+        ))}
+      </section>
+      {available.length > 0 && <Login key={available.join()} setup={setup} servers={available} link onDone={setMe} />}
+    </>
+  );
+}
+
+render(<App />, document.getElementById("app")!);

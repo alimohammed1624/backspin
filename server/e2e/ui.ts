@@ -1,0 +1,90 @@
+#!/usr/bin/env bun
+// Drives the web page of a running dev stack in headless Chromium. Run dev/smoke.ts first.
+//   bun server/e2e/ui.ts [--port 14680] [--browser /usr/bin/chromium] [--shots DIR]
+import assert from "node:assert/strict";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+import { parseArgs } from "node:util";
+import { chromium, type Page } from "playwright-core";
+
+const { values } = parseArgs({
+  args: Bun.argv.slice(2),
+  options: { port: { type: "string", default: "14680" }, browser: { type: "string", default: "/usr/bin/chromium" }, shots: { type: "string" } },
+});
+const port = Number(values.port);
+const browser = await chromium.launch({ executablePath: values.browser });
+const context = await browser.newContext({ viewport: { width: 1100, height: 850 } });
+const page = await context.newPage();
+page.setDefaultTimeout(10_000);
+const problems: string[] = [];
+page.on("pageerror", (e) => problems.push(e.message));
+page.on("console", (m) => {
+  // The browser logs every refused request. Refusals are expected below.
+  if (m.type() === "error" && !m.text().startsWith("Failed to load resource")) problems.push(m.text());
+});
+page.on("dialog", (d) => d.accept());
+
+if (values.shots) mkdirSync(values.shots, { recursive: true });
+const shot = async (p: Page, name: string) => {
+  if (values.shots) await p.screenshot({ path: join(values.shots, `${name}.png`), fullPage: true });
+};
+const step = (name: string) => console.log(`ok  ${name}`);
+const see = (text: string | RegExp) => page.getByText(text).first().waitFor();
+
+try {
+  await page.goto(`http://127.0.0.1:${port}/`);
+  await page.getByRole("heading", { name: "Sign in" }).waitFor();
+  await shot(page, "sign-in");
+  await page.getByLabel("Navidrome username").fill("sam");
+  await page.getByLabel("Password").fill("wrong");
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await page.getByRole("alert").filter({ hasText: "Wrong username or password" }).waitFor();
+  assert.equal(await page.getByLabel("Navidrome username").inputValue(), "sam");
+  step("a wrong password is explained and the username is kept");
+
+  await page.getByLabel("Password").fill("sam-demo");
+  await page.getByLabel("Password").press("Enter");
+  await see("10 listens since");
+  await page.reload();
+  await see("10 listens since");
+  await shot(page, "home");
+  step("sign-in works and survives a reload");
+
+  await page.getByRole("button", { name: "Disconnect Jellyfin" }).click();
+  await page.getByRole("heading", { name: "Connect Jellyfin" }).waitFor();
+  await page.getByRole("button", { name: "Use Quick Connect" }).click();
+  const code = (await page.locator(".code").textContent())!.trim();
+  await shot(page, "quick-connect");
+  const jellyfin = `http://127.0.0.1:${port + 2}`;
+  const client = 'MediaBrowser Client="ui", Device="ui", DeviceId="ui", Version="1"';
+  const { AccessToken } = (await (await fetch(`${jellyfin}/Users/AuthenticateByName`, {
+    method: "POST", headers: { "Content-Type": "application/json", Authorization: client },
+    body: JSON.stringify({ Username: "sam", Pw: "sam-demo" }),
+  })).json()) as any;
+  const approved = await fetch(`${jellyfin}/QuickConnect/Authorize?code=${code}`, {
+    method: "POST", headers: { Authorization: `${client}, Token="${AccessToken}"` },
+  });
+  assert.equal(approved.status, 200);
+  await page.getByRole("button", { name: "Disconnect Jellyfin" }).waitFor();
+  await see("10 listens since");
+  step("an account can be disconnected and reconnected with Quick Connect");
+
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await page.getByRole("heading", { name: "Sign in" }).waitFor();
+  await page.reload();
+  await page.getByRole("heading", { name: "Sign in" }).waitFor();
+  step("signing out lasts after a reload");
+
+  await page.setViewportSize({ width: 340, height: 700 });
+  await page.emulateMedia({ colorScheme: "dark" });
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+  await shot(page, "phone-dark");
+  step("fits a narrow phone");
+  assert.deepEqual(problems, []);
+  step("no script errors");
+} catch (error) {
+  await shot(page, "failure");
+  throw error;
+} finally {
+  await browser.close();
+}

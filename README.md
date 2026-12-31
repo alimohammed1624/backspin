@@ -44,6 +44,21 @@ cannot serve web pages, and two separate plugins would split the history.
 Tracks are matched by file path when both servers read the same files, then by
 MusicBrainz ID, ISRC, and tags with duration.
 
+## Development
+
+Needs [Bun](https://bun.sh) 1.5+, Docker and ffmpeg.
+
+```sh
+cd server && bun install && bun run check && bun test   # types and tests
+cd .. && bun dev/stack.ts up      # Navidrome, Jellyfin and backspin with generated music
+bun dev/smoke.ts                  # end-to-end check against a fresh stack
+bun server/e2e/ui.ts               # browser check, after the one above
+bun dev/stack.ts down             # remove all of it
+```
+
+`--name` and `--port` let several stacks run side by side. The
+[specification](docs/spec.md) describes how everything is meant to behave.
+
 ## Not planned for now
 
 - Automatic takeover between devices

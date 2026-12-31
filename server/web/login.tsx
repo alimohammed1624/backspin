@@ -1,0 +1,99 @@
+import { useEffect, useState } from "preact/hooks";
+import { api, type Me, serverName, type ServerKind, type Setup } from "./api.ts";
+
+interface Props {
+  setup: Setup;
+  servers: ServerKind[];
+  link?: boolean;
+  onDone: (me: Me) => void;
+}
+
+/** Signs in, or connects another account when `link` is set. */
+export function Login({ setup, servers, link = false, onDone }: Props) {
+  const [server, setServer] = useState(servers[0]!);
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [quick, setQuick] = useState<{ id: string; code: string } | null>(null);
+
+  useEffect(() => {
+    if (!quick) return;
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const check = async () => {
+      try {
+        const result = await api<Me | { waiting: true }>("quick-connect/finish", { id: quick.id, link });
+        if (stopped) return;
+        if ("waiting" in result) timer = setTimeout(check, 2000);
+        else onDone(result);
+      } catch (e) {
+        if (stopped) return;
+        setQuick(null);
+        setError((e as Error).message);
+      }
+    };
+    timer = setTimeout(check, 2000);
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
+  }, [quick]);
+
+  const run = async (work: () => Promise<void>) => {
+    setBusy(true);
+    setError("");
+    try {
+      await work();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const submit = (event: Event) => {
+    event.preventDefault();
+    void run(async () => onDone(await api<Me>(link ? "link" : "login", { server, username, password })));
+  };
+
+  return (
+    <section>
+      <h2>{link ? `Connect ${serverName[server]}` : "Sign in"}</h2>
+      {servers.length > 1 && (
+        <div class="choices" role="group" aria-label="Server">
+          {servers.map((s) => (
+            <button type="button" key={s} aria-pressed={s === server} onClick={() => { setServer(s); setQuick(null); setError(""); }}>
+              {serverName[s]}
+            </button>
+          ))}
+        </div>
+      )}
+      {quick ? (
+        <div>
+          <p class="soft">In Jellyfin, open Quick Connect from your user menu and enter:</p>
+          <p class="code">{quick.code}</p>
+          <button type="button" onClick={() => setQuick(null)}>Use a password instead</button>
+        </div>
+      ) : (
+        <form onSubmit={submit}>
+          <label>
+            {serverName[server]} username
+            <input value={username} onInput={(e) => setUsername(e.currentTarget.value)} autocomplete="username" autocapitalize="none" required />
+          </label>
+          <label>
+            Password
+            <input type="password" value={password} onInput={(e) => setPassword(e.currentTarget.value)} autocomplete="current-password" />
+          </label>
+          <button class="main" disabled={busy}>{busy ? "Checking…" : link ? "Connect" : "Sign in"}</button>
+          {server === "jellyfin" && setup.quickConnect && (
+            <button type="button" disabled={busy} onClick={() => run(async () => setQuick(await api("quick-connect", {})))}>
+              Use Quick Connect
+            </button>
+          )}
+        </form>
+      )}
+      {error && <p class="error" role="alert">{error}</p>}
+    </section>
+  );
+}
