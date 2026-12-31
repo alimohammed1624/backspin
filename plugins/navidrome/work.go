@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"strconv"
 	"time"
 )
 
@@ -26,6 +27,9 @@ type job struct {
 	PlaylistID string   `json:"playlistId"`
 	Name       string   `json:"name"`
 	Songs      []string `json:"songs"`
+	// queue-load
+	Index      int   `json:"index"`
+	PositionMs int64 `json:"positionMs"`
 }
 
 type doneJob struct {
@@ -67,7 +71,7 @@ func perform(j job) (any, error) {
 		return nil, err
 	}
 	switch j.Kind {
-	case "playlist-find":
+	case "playlist-find", "queue-find":
 		found := make([][]item, len(j.Tracks))
 		for i, t := range j.Tracks {
 			if found[i], err = find(username, t); err != nil {
@@ -78,6 +82,11 @@ func perform(j job) (any, error) {
 	case "playlist-save":
 		id, err := savePlaylist(username, j)
 		return map[string]any{"playlistId": id}, err
+	case "queue-read":
+		return readQueue(username)
+	case "queue-load":
+		query := url.Values{"id": j.Songs, "currentIndex": {strconv.Itoa(j.Index)}, "position": {strconv.FormatInt(j.PositionMs, 10)}}
+		return map[string]any{}, subsonic("savePlayQueueByIndex", username, query, nil)
 	}
 	return nil, fmt.Errorf("this plugin is too old for %q", j.Kind)
 }
@@ -147,4 +156,34 @@ func savePlaylist(username string, j job) (string, error) {
 		return "", errors.New("no playlist came back")
 	}
 	return answer.Playlist.ID, subsonic("updatePlaylist", username, url.Values{"playlistId": {answer.Playlist.ID}, "public": {"false"}}, nil)
+}
+
+// readQueue returns the one queue Navidrome keeps per user, which its apps save and restore.
+func readQueue(username string) (any, error) {
+	var answer struct {
+		Queue struct {
+			Entry     []song    `json:"entry"`
+			Index     int       `json:"currentIndex"`
+			Position  int64     `json:"position"`
+			Changed   time.Time `json:"changed"`
+			ChangedBy string    `json:"changedBy"`
+		} `json:"playQueueByIndex"`
+	}
+	if err := subsonic("getPlayQueueByIndex", username, nil, &answer); err != nil {
+		return nil, err
+	}
+	q := answer.Queue
+	items := []item{}
+	for _, s := range q.Entry {
+		items = append(items, s.item())
+	}
+	name := "Navidrome's saved queue"
+	if q.ChangedBy != "" && q.ChangedBy != "backspin" {
+		name = q.ChangedBy + ", through Navidrome"
+	}
+	place := map[string]any{"id": "saved", "name": name, "receives": true, "items": items, "index": q.Index, "positionMs": q.Position}
+	if len(items) > 0 {
+		place["changedAt"] = q.Changed.UnixMilli()
+	}
+	return map[string]any{"places": []any{place}}, nil
 }

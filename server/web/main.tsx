@@ -1,6 +1,7 @@
 import { render } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { api, ApiError, type Me, setViewer, serverName, type ServerKind, type Setup, UNREACHABLE } from "./api.ts";
+import { ContinueView } from "./continue.tsx";
 import { Imports } from "./imports.tsx";
 import { Login } from "./login.tsx";
 import { count } from "./format.ts";
@@ -69,7 +70,7 @@ function App() {
     }
   };
   const [error, setError] = useState("");
-  const [view, setView] = useState<"rewind" | "settings">("rewind");
+  const [view, setView] = useState<"rewind" | "continue" | "settings">("rewind");
   const heading = useRef<HTMLHeadingElement>(null);
   const people = me ? me.accounts.map((a) => a.server).join() : "signed out";
   const lastView = useRef("");
@@ -169,6 +170,7 @@ function App() {
         <h1 ref={heading} tabIndex={-1}>backspin</h1>
         <nav aria-label="Pages">
           <button class="plain" aria-current={view === "rewind" ? "page" : undefined} onClick={() => setView("rewind")}>Rewind</button>
+          <button class="plain" aria-current={view === "continue" ? "page" : undefined} onClick={() => setView("continue")}>Continue here</button>
           <button class="plain" aria-current={view === "settings" ? "page" : undefined} onClick={() => setView("settings")}>Accounts and imports</button>
           <button class="plain" onClick={signOut}>Sign out</button>
         </nav>
@@ -181,6 +183,7 @@ function App() {
       )}
       {stale && <p class="soft" role="status">backspin cannot be reached, so this may be out of date.</p>}
       {view === "rewind" && <RewindView me={me} onSettings={() => setView("settings")} onSignedOut={(e) => { newPage(null); setError(e.message); }} />}
+      {view === "continue" && <ContinueView onSignedOut={(e) => { newPage(null); setError(e.message); }} />}
       {view === "settings" && <div class="narrow">
       <History history={me.history} />
       <section>

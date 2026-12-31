@@ -8,6 +8,7 @@ import { isTimeZone, startOfDay } from "./localtime.ts";
 import { flushToDisk } from "./db.ts";
 import { type Identity, LoginFailed, Logins } from "./logins.ts";
 import { handlePlaylists, playlistState, savePlaylist } from "./playlists.ts";
+import { NotNow, Queues } from "./queues.ts";
 import { type Period, rewind } from "./rewind.ts";
 import { readAnswers, Workbench } from "./work.ts";
 import { type Account, accountById, accountForLogin, accountsOf, awaitsPlugin, linkAccount, LinkConflict, newMarker, revisionOf, unlinkAccount } from "./people.ts";
@@ -74,6 +75,7 @@ export function createApp(config: Config, db: Database) {
   const logins = new Logins(config);
   const workbench = new Workbench(db);
   handlePlaylists(workbench);
+  const queues = new Queues(db, workbench);
   /** Failed sign-ins and new Quick Connect codes, counted per caller. */
   const attempts = new Map<string, number[]>();
   const tokens = (Object.keys(config.servers) as ServerKind[]).map((kind) => ({
@@ -263,6 +265,34 @@ export function createApp(config: Config, db: Database) {
         return json(describe(requireAccount(request)));
       case "GET /api/rewind":
         return json(rewind(db, requireAccount(request).person_id, readPeriod((key) => url.searchParams.get(key))));
+      case "GET /api/queues":
+        return json(queues.show(accountsOf(db, requireAccount(request).person_id)));
+      case "POST /api/queues": {
+        const accounts = accountsOf(db, requireViewer(request).person_id);
+        queues.ask(accounts);
+        return json(queues.show(accounts));
+      }
+      case "GET /api/queues/move": {
+        const state = queues.moveState(requireAccount(request).person_id, url.searchParams.get("id") ?? "");
+        if (!state) throw new HttpError(404, "Not found");
+        return json(state);
+      }
+      case "POST /api/queues/move": {
+        const before = requireViewer(request);
+        const body = await readJson(request, MAX_FORM_BYTES);
+        const accounts = accountsOf(db, stillViewer(request, before).person_id);
+        const end = (value: any) => {
+          const account = accounts.find((a) => a.server === value?.server);
+          if (!account || typeof value.id !== "string") throw new HttpError(400, "Unknown device");
+          return [account, value.id] as [Account, string];
+        };
+        return json(queues.move(...end(body?.from), ...end(body?.to), body?.interrupt === true));
+      }
+      case "POST /api/queues/undo": {
+        const before = requireViewer(request);
+        const body = await readJson(request, MAX_FORM_BYTES);
+        return json(queues.undo(stillViewer(request, before).person_id, String(body?.id)));
+      }
       case "GET /api/playlist": {
         const state = playlistState(db, requireAccount(request).person_id, Number(url.searchParams.get("id")));
         if (!state) throw new HttpError(404, "Not found");
@@ -382,6 +412,7 @@ export function createApp(config: Config, db: Database) {
       if (error instanceof SignedOut) return json({ error: error.message, signedOut: true }, 401);
       if (error instanceof HttpError || error instanceof LoginFailed) return json({ error: error.message }, error.status);
       if (error instanceof Invalid) return json({ error: error.message }, 400);
+      if (error instanceof NotNow) return json({ error: error.message, playing: error.playing }, 409);
       if (error instanceof LinkConflict) return json({ error: error.message }, 409);
       console.error(`${request.method} ${url.pathname} failed:`, error);
       return json({ error: "Something went wrong" }, 500);

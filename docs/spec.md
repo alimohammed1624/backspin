@@ -178,25 +178,30 @@ listens, and sending an old play again changes nothing.
 
 ## 7. Playlists
 
-- Save the top tracks of any period to Navidrome or Jellyfin, private by default.
-- Tracks missing on that server are left out and listed.
-- Saving the same rewind again updates its playlist instead of adding another.
+- The 50 most played tracks of a period can be saved to Navidrome or Jellyfin,
+  most played first, as a private playlist.
+- The plugin finds each track on its server, and backspin decides which one it is
+  by the rules in section 4. Tracks that are not there are left out and listed.
+- Saving the same period again updates its playlist. One that was deleted on the
+  server is made anew.
 
 ## 8. Continue here
 
-- The service keeps the latest queue per device: tracks, position in the queue,
-  time within the track, and when it changed.
-- Moving a queue is always the person's choice. A device that is playing is
-  never interrupted without confirmation.
-- The target's previous queue is saved first, so the move can be undone.
-- Missing tracks are skipped and named. If the current track is missing, the
-  next available one starts from the beginning.
-- Navidrome targets receive the queue through its saved play queue. Jellyfin
-  targets receive a remote play command if they are connected and support it.
-  Otherwise the queue is offered as a playlist.
-- A queue the service wrote itself is not treated as a new change.
-- Jellyfin 12.4 does not keep its session queue current during playback, so the
-  plugin must work from what clients report and show how old a queue is.
+- The page asks both plugins what is on this person's devices: the queue Navidrome
+  keeps for its apps, and the Jellyfin devices that are connected.
+- Moving a queue is always the person's choice. If the target is playing, they
+  are asked first. A Jellyfin device that was playing is paused once its queue has
+  moved.
+- The queue keeps its order, current track and position. Missing tracks are left
+  out and named. If the current track is missing, the next available one starts
+  from its beginning.
+- A queue that was replaced can be put back.
+- A Navidrome app has to restore the saved queue itself.
+- Jellyfin 12.4 passes on a device's queue only when playback stops. If the queue
+  it has does not contain the current track, only that track moves, and the page
+  says so.
+- Plugins collect this and other work by asking, because Navidrome's cannot be
+  called. backspin holds the question open until there is something to do.
 
 ## 9. Safety
 

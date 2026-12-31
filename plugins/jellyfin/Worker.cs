@@ -7,7 +7,9 @@ using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.Audio;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Playlists;
+using MediaBrowser.Controller.Session;
 using MediaBrowser.Model.Playlists;
+using MediaBrowser.Model.Session;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
@@ -15,7 +17,7 @@ namespace Backspin;
 
 /// <summary>Asks backspin what to do, such as saving a playlist, and does it as the user it is for.</summary>
 public sealed class Worker(
-    IHttpClientFactory http, ILibraryManager library, IUserManager users, IPlaylistManager playlists, ILogger<Worker> logger) : BackgroundService
+    IHttpClientFactory http, ILibraryManager library, IUserManager users, IPlaylistManager playlists, ISessionManager sessions, ILogger<Worker> logger) : BackgroundService
 {
     private const int WaitSeconds = 25;
 
@@ -23,7 +25,8 @@ public sealed class Worker(
 
     private record JobUser(string Id);
 
-    private record Job(int Id, string Kind, JobUser User, List<WantedTrack>? Tracks, string? PlaylistId, string? Name, List<string>? Songs);
+    private record Job(int Id, string Kind, JobUser User, List<WantedTrack>? Tracks, string? PlaylistId, string? Name, List<string>? Songs,
+        string? Place, int Index, long PositionMs);
 
     private record Work(List<Job>? Jobs)
     {
@@ -91,11 +94,24 @@ public sealed class Worker(
             var user = users.GetUserById(Guid.Parse(job.User.Id)) ?? throw new InvalidOperationException("This user no longer exists");
             switch (job.Kind)
             {
-                case "playlist-find":
+                case "playlist-find" or "queue-find":
                     var found = job.Tracks!.Select(track => Find(track, user).Select(PlayRecorder.Describe).ToList()).ToList();
                     return new Done(job.Id, null, new { found });
                 case "playlist-save":
                     return new Done(job.Id, null, new { playlistId = await SavePlaylist(job, user.Id).ConfigureAwait(false) });
+                case "queue-read":
+                    return new Done(job.Id, null, new { places = Devices(user).Select(Describe).ToList() });
+                case "queue-load":
+                    await sessions.SendPlayCommand(string.Empty, DeviceOf(job, user).Id, new PlayRequest
+                    {
+                        ItemIds = job.Songs!.Select(Guid.Parse).ToArray(), StartIndex = job.Index, StartPositionTicks = job.PositionMs * TimeSpan.TicksPerMillisecond,
+                        PlayCommand = PlayCommand.PlayNow, ControllingUserId = user.Id,
+                    }, CancellationToken.None).ConfigureAwait(false);
+                    return new Done(job.Id, null, new { });
+                case "queue-pause":
+                    await sessions.SendPlaystateCommand(
+                        string.Empty, DeviceOf(job, user).Id, new PlaystateRequest { Command = PlaystateCommand.Pause }, CancellationToken.None).ConfigureAwait(false);
+                    return new Done(job.Id, null, new { });
                 default:
                     return new Done(job.Id, "The Jellyfin plugin needs an update for this", null);
             }
@@ -119,6 +135,36 @@ public sealed class Worker(
         {
             IncludeItemTypes = [BaseItemKind.Audio], SearchTerm = track.Title, Recursive = true, Limit = 40,
         }).OfType<Audio>();
+    }
+
+    /// <summary>This user's devices that play music or can be told to.</summary>
+    private IEnumerable<SessionInfo> Devices(Jellyfin.Database.Implementations.Entities.User user) => sessions.Sessions.Where(s =>
+        s.UserId == user.Id && s.IsActive && (s.SupportsMediaControl || s.FullNowPlayingItem is Audio));
+
+    private SessionInfo DeviceOf(Job job, Jellyfin.Database.Implementations.Entities.User user) =>
+        Devices(user).FirstOrDefault(s => s.Id == job.Place) ?? throw new InvalidOperationException("That device is not connected any more");
+
+    private object Describe(SessionInfo session)
+    {
+        var current = session.FullNowPlayingItem as Audio;
+        // Jellyfin 12.4 updates the queue only when playback stops, so it may be from an earlier session.
+        var queue = session.NowPlayingQueue?.Select(q => library.GetItemById<Audio>(q.Id)).OfType<Audio>().ToList() ?? [];
+        var index = current is null ? -1 : queue.FindIndex(a => a.Id == current.Id);
+        var whole = index >= 0;
+        if (!whole)
+        {
+            queue = current is null ? [] : [current];
+            index = 0;
+        }
+
+        return new
+        {
+            id = session.Id, name = $"{session.DeviceName}, {session.Client}", receives = session.SupportsMediaControl,
+            playing = current is not null && session.PlayState is { IsPaused: false }, whole,
+            changedAt = new DateTimeOffset(DateTime.SpecifyKind(session.LastActivityDate, DateTimeKind.Utc)).ToUnixTimeMilliseconds(),
+            index, positionMs = (session.PlayState?.PositionTicks ?? 0) / TimeSpan.TicksPerMillisecond,
+            items = queue.Select(PlayRecorder.Describe).ToList(),
+        };
     }
 
     private async Task<string> SavePlaylist(Job job, Guid userId)

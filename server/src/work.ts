@@ -66,7 +66,13 @@ export class Workbench {
       const row = this.db.query<Row, [number, string]>("SELECT * FROM work WHERE id = ? AND server = ?").get(answer.id, server);
       if (!row) continue; // Replaced or answered already.
       this.db.query("DELETE FROM work WHERE id = ?").run(row.id);
-      this.handlers.get(row.kind)?.(this.db, row.subject, answer);
+      const handle = this.handlers.get(row.kind);
+      try {
+        handle?.(this.db, row.subject, answer);
+      } catch (error) {
+        if (!(error instanceof Invalid)) throw error;
+        handle?.(this.db, row.subject, { ...answer, error: `The plugin sent something unexpected: ${error.message}`, result: {} });
+      }
     }
   }
 

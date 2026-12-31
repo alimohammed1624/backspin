@@ -37,15 +37,25 @@ export function readCandidates(server: ServerKind, found: unknown, count: number
 }
 
 /** Picks the candidate that is this track, by the same rules as history, or null. */
-export function pick(db: Database, trackId: number, server: ServerKind, candidates: ItemInput[]): string | null {
-  const known = itemsOf(db, trackId);
+export const pick = (db: Database, trackId: number, server: ServerKind, candidates: ItemInput[]) => pickFrom(itemsOf(db, trackId), server, candidates);
+
+type Known = Item & { external_id: string };
+const asItem = (i: ItemInput, source: string, id: number): Known => ({
+  id, source, external_id: i.id, title: i.title, artist: i.artist, album_artist: i.albumArtist, album: i.album,
+  duration_ms: i.durationMs, path: i.path, mbid: i.mbid, isrc: i.isrc,
+});
+
+/** Everything known about a track one server described: its own words, and what history has matched it with. */
+export function knownAs(db: Database, server: ServerKind, item: ItemInput): Known[] {
+  const row = db.query<{ track_id: number }, [string, string]>("SELECT track_id FROM items WHERE source = ? AND external_id = ?").get(server, item.id);
+  return row ? itemsOf(db, row.track_id) : [asItem(item, server, 1)];
+}
+
+export function pickFrom(known: Known[], server: ServerKind, candidates: ItemInput[]): string | null {
   const same = candidates.find((c) => known.some((i) => i.source === server && i.external_id === c.id));
   if (same) return same.id;
   const offset = Math.max(...known.map((i) => i.id)) + 1;
-  const items: Item[] = candidates.map((c, n) => ({
-    id: offset + n, source: server, title: c.title, artist: c.artist, album_artist: c.albumArtist, album: c.album,
-    duration_ms: c.durationMs, path: c.path, mbid: c.mbid, isrc: c.isrc,
-  }));
+  const items = candidates.map((c, n) => asItem(c, server, offset + n));
   const { track } = cluster([...known, ...items]);
   const tracks = new Set(known.map((i) => track.get(i.id)));
   const match = items.findIndex((i) => tracks.has(track.get(i.id)));
