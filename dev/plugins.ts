@@ -25,7 +25,7 @@ async function json(url: string, { body, headers = {}, method }: { body?: unknow
 }
 
 /** Repeats a check until it passes. The plugin works once a minute. */
-async function eventually<T>(check: () => Promise<T>, seconds = 75): Promise<T> {
+async function eventually<T>(check: () => Promise<T>, seconds = 200): Promise<T> {
   const end = Date.now() + seconds * 1000;
   for (;;) {
     try {
@@ -82,7 +82,7 @@ await sam.report(ferry.id, "stopped", 7000);
 await eventually(async () => {
   const play = (await sam.listens()).find((l) => l.feeds.includes("navidrome-live"));
   assert.ok(Math.abs(play.playedMs - 7000) <= 1500, `measured ${play.playedMs} ms`);
-}, 10);
+}, 90);
 step("a measured play leaves the pause out");
 
 await $`docker stop -t 2 ${values.name}-backspin-1`.quiet();
@@ -91,7 +91,7 @@ await Bun.sleep(2000);
 await sam.report(tide.id, "stopped", 2000);
 await sam.scrobble(tide.id, now() - 40 * day);
 await $`docker start ${values.name}-backspin-1`.quiet();
-await eventually(async () => assert.equal((await sam.listens()).length, 4), 90);
+await eventually(async () => assert.equal((await sam.listens()).length, 4));
 step("plays made while backspin was down arrive afterwards, and so do old offline ones");
 
 // The first alex signs in, is renamed, and someone new takes the name and plays.

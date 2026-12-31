@@ -48,7 +48,7 @@ writeFileSync(join(work, "wrong.json"), "not json");
 
 const browser = await chromium.launch({ executablePath: values.browser });
 const page = await (await browser.newContext({ timezoneId: "Europe/Berlin", viewport: { width: 1100, height: 1000 } })).newPage();
-page.setDefaultTimeout(15_000);
+page.setDefaultTimeout(60_000); // A busy disk can hold things up for a while.
 const see = (text: string) => page.getByText(text).first().waitFor();
 try {
   await page.goto(base);

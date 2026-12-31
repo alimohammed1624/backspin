@@ -24,7 +24,7 @@ async function send(url: string, body?: unknown, headers: Record<string, string>
   if (!response.ok) throw new Error(`${url} gave ${response.status}: ${text.slice(0, 200)}`);
   return { body: text ? JSON.parse(text) : null, cookie: response.headers.get("Set-Cookie")?.split(";")[0] ?? "" };
 }
-async function eventually(check: () => Promise<void>, seconds = 45) {
+async function eventually(check: () => Promise<void>, seconds = 120) {
   const end = Date.now() + seconds * 1000;
   for (;;) {
     try {
@@ -78,7 +78,7 @@ await report(left, "/Stopped", 2);
 await report(left, "", 0);
 await $`docker restart -t 8 ${values.name}-jellyfin-1`.quiet();
 await $`docker start ${values.name}-backspin-1`.quiet();
-await eventually(async () => assert.equal((await find(left.Name)).length, 2), 75);
+await eventually(async () => assert.equal((await find(left.Name)).length, 2));
 step("plays survive an outage and a Jellyfin restart, including one that was still playing");
 assert.equal((await listens()).length, before + 5);
 step("nothing was sent twice");

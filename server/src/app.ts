@@ -5,6 +5,7 @@ import type { Config, ServerKind } from "./config.ts";
 import { importPlaybackReporting, importSpotify } from "./imports.ts";
 import { ingest, ingestUsers, Invalid, plainGuid } from "./ingest.ts";
 import { isTimeZone } from "./localtime.ts";
+import { flushToDisk } from "./db.ts";
 import { type Identity, LoginFailed, Logins } from "./logins.ts";
 import { type Account, accountById, accountForLogin, accountsOf, awaitsPlugin, linkAccount, LinkConflict, newMarker, revisionOf, unlinkAccount } from "./people.ts";
 
@@ -322,7 +323,11 @@ export function createApp(config: Config, db: Database) {
   return async function handle(request: Request, caller = ""): Promise<Response> {
     const url = new URL(request.url);
     try {
-      return await (url.pathname.startsWith("/api/") ? api(request, url, caller) : page(request, url));
+      if (!url.pathname.startsWith("/api/")) return await page(request, url);
+      const response = await api(request, url, caller);
+      // Whoever sent something may forget it once we say yes, so it has to be safe by then.
+      if (request.method === "POST") await flushToDisk(db);
+      return response;
     } catch (error) {
       if (error instanceof SignedOut) return json({ error: error.message, signedOut: true }, 401);
       if (error instanceof HttpError || error instanceof LoginFailed) return json({ error: error.message }, error.status);
