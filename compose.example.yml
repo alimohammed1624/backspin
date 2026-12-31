@@ -1,0 +1,19 @@
+# Copy to compose.yml, fill in the addresses and run: docker compose up -d
+services:
+  backspin:
+    image: ghcr.io/alimohammed1624/backspin:latest
+    restart: unless-stopped
+    ports: ["4680:4680"]
+    volumes: ["backspin:/data"]
+    # Lets backspin reach servers that run directly on this machine.
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    environment:
+      # Leave out a server you do not use. "localhost" would mean this container itself.
+      BACKSPIN_NAVIDROME_URL: http://host.docker.internal:4533
+      BACKSPIN_JELLYFIN_URL: http://host.docker.internal:8096
+      # Put two different random texts in a .env file next to this one: openssl rand -hex 24
+      BACKSPIN_NAVIDROME_TOKEN: ${BACKSPIN_NAVIDROME_TOKEN:?}
+      BACKSPIN_JELLYFIN_TOKEN: ${BACKSPIN_JELLYFIN_TOKEN:?}
+      # BACKSPIN_PUBLIC_URL: https://backspin.example.com
+volumes:
+  backspin:
