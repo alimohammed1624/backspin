@@ -2,7 +2,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { createApp, MAX_UPLOAD_BYTES } from "./app.ts";
 import { loadConfig } from "./config.ts";
-import { openDatabase } from "./db.ts";
+import { checkpointInBackground, openDatabase } from "./db.ts";
 
 process.umask(0o077);
 let config;
@@ -14,6 +14,7 @@ try {
 }
 mkdirSync(config.dataDir, { recursive: true });
 const db = openDatabase(join(config.dataDir, "backspin.db"));
+checkpointInBackground(db);
 const handle = createApp(config, db);
 const server = Bun.serve({
   port: config.port, idleTimeout: 60, maxRequestBodySize: MAX_UPLOAD_BYTES + 1024,

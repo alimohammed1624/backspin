@@ -266,7 +266,7 @@ export function createApp(config: Config, db: Database) {
       case "POST /api/import/spotify": {
         const before = requireViewer(request);
         const data = await upload(request);
-        return json(importSpotify(db, stillViewer(request, before).person_id, data));
+        return json(importSpotify(db, stillViewer(request, before).person_id, data, url.searchParams.get("name") ?? ""));
       }
       case "POST /api/import/playback-reporting": {
         const before = requireViewer(request);

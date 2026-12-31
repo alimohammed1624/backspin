@@ -188,6 +188,10 @@ func trackSession(r scrobbler.PlaybackReportRequest) error {
 		active = false
 	}
 	ended := r.State == "stopped" || r.State == "expired"
+	if ended && r.PositionMs == 0 {
+		// Some players report 0 when they stop, wherever they were.
+		r.PositionMs = -1
+	}
 	if !active {
 		if ended {
 			return nil

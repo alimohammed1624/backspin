@@ -6,6 +6,7 @@
   "license": "GPL-3.0-only",
   "scripts": {
     "build:web": "bun build web/index.html --outdir dist/web --minify",
+    "build:server": "bun build src/main.ts src/checkpoint.ts --target bun --outdir dist/server",
     "start": "bun src/main.ts",
     "dev": "bun run build:web && bun --watch src/main.ts",
     "check": "tsc --noEmit",

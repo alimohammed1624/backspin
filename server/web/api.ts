@@ -29,6 +29,7 @@ export interface ImportReport {
   skipped: Record<string, number>;
   unreadable: number;
   adjustedTimes: number;
+  maybeIncomplete: boolean;
 }
 
 let viewer = "none";
@@ -36,7 +37,10 @@ let viewer = "none";
 export const setViewer = (me: Me | null) => void (viewer = me ? String(me.viewer) : "none");
 
 /** Sends JSON, or a file as it is. */
-export async function api<T>(path: string, body?: unknown): Promise<T> {
+/** Whose page this is right now. Work with several requests keeps it, so all of them count for one person. */
+export const currentViewer = () => viewer;
+
+export async function api<T>(path: string, body?: unknown, as = viewer): Promise<T> {
   let response: Response;
   try {
     // Signing in waits for a music server, and a large history takes a while to upload.
@@ -46,7 +50,7 @@ export async function api<T>(path: string, body?: unknown): Promise<T> {
       method: "POST",
       headers: {
         "Content-Type": body instanceof File ? "application/octet-stream" : "application/json",
-        "X-Backspin-Viewer": viewer,
+        "X-Backspin-Viewer": as,
       },
       body: body instanceof File ? body : JSON.stringify(body),
     });

@@ -12,6 +12,8 @@ export interface ImportReport {
   unreadable: number;
   /** Times that daylight saving made ambiguous or impossible. */
   adjustedTimes: number;
+  /** The file was copied while its newest rows were still in a second file next to it. */
+  maybeIncomplete: boolean;
 }
 
 const EARLIEST = Date.UTC(2000, 0, 1);
@@ -24,7 +26,7 @@ const WEAKEST_DESCRIPTION = 0;
 
 const text = (value: unknown) => (typeof value === "string" ? value.trim().slice(0, 1000) || null : null);
 const inRange = (time: number) => time >= EARLIEST && time <= Date.now() + DAY_MS;
-const newReport = (): ImportReport => ({ added: 0, known: 0, skipped: {}, unreadable: 0, adjustedTimes: 0 });
+const newReport = (): ImportReport => ({ added: 0, known: 0, skipped: {}, unreadable: 0, adjustedTimes: 0, maybeIncomplete: false });
 const skip = (report: ImportReport, reason: string) => void (report.skipped[reason] = (report.skipped[reason] ?? 0) + 1);
 
 function save(db: Database, source: string, owner: { personId: number; accountId: number | null }, plays: PlayInput[], report: ImportReport) {
@@ -38,8 +40,9 @@ function save(db: Database, source: string, owner: { personId: number; accountId
 }
 
 /** Reads the JSON files in an upload, which is either a ZIP or one JSON file. */
-function spotifyFiles(data: Uint8Array): { name: string; rows: unknown[] }[] {
-  let files: Record<string, Uint8Array> = { upload: data };
+function spotifyFiles(data: Uint8Array, name: string): { name: string; rows: unknown[] }[] {
+  const single = name || "This file";
+  let files: Record<string, Uint8Array> = { [single]: data };
   if (data[0] === 0x50 && data[1] === 0x4b) {
     let size = 0;
     try {
@@ -62,7 +65,7 @@ function spotifyFiles(data: Uint8Array): { name: string; rows: unknown[] }[] {
     try {
       value = JSON.parse(new TextDecoder().decode(bytes));
     } catch {
-      if (name === "upload") throw new Invalid("This is not a Spotify ZIP or JSON file");
+      if (name === single) throw new Invalid("This is not a Spotify ZIP or JSON file");
       throw new Invalid(`${name} is damaged. Nothing was imported`);
     }
     if (Array.isArray(value)) result.push({ name, rows: value });
@@ -72,8 +75,8 @@ function spotifyFiles(data: Uint8Array): { name: string; rows: unknown[] }[] {
 
 const isRow = (row: unknown): row is Record<string, unknown> => typeof row === "object" && row !== null;
 
-export function importSpotify(db: Database, personId: number, data: Uint8Array): ImportReport {
-  const files = spotifyFiles(data);
+export function importSpotify(db: Database, personId: number, data: Uint8Array, fileName = ""): ImportReport {
+  const files = spotifyFiles(data, fileName);
   const extended = files.filter((f) => f.rows.some((r) => isRow(r) && "ts" in r && "ms_played" in r));
   if (!extended.length) {
     if (files.some((f) => f.rows.some((r) => isRow(r) && "endTime" in r && "msPlayed" in r))) {
@@ -165,6 +168,7 @@ type ReportingRow = Record<"DateCreated" | "UserId" | "ItemId" | "ItemType" | "I
 export function importPlaybackReporting(db: Database, account: Account, data: Uint8Array, zone: string): ImportReport {
   const upload = openReporting(data);
   const report = newReport();
+  report.maybeIncomplete = data[18] === 2;
   const plays: PlayInput[] = [];
   const mine = account.user_id!.replaceAll("-", "").toLowerCase();
   try {

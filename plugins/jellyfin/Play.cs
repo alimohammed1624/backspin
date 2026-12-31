@@ -46,7 +46,7 @@ public record Play
 }
 
 /// <summary>One track playing in one session. Adds up the time it really played.</summary>
-public class Listening(ItemInfo item, IReadOnlyList<UserRef> users, string? client, string? device, long startedAt, long position)
+public class Listening(ItemInfo item, IReadOnlyList<UserRef> users, string? client, string? device, long startedAt, long position, string? playSessionId)
 {
     private readonly long _startedAt = startedAt;
     private long _last = startedAt;
@@ -58,7 +58,12 @@ public class Listening(ItemInfo item, IReadOnlyList<UserRef> users, string? clie
     public long PlayedMs { get; private set; }
 
     /// <summary>True when a new start for the same track begins another play instead of repeating this one's start.</summary>
-    public bool IsRestart(long position) => PlayedMs > 0 && position < _position;
+    public bool IsRestart(long position, string? session) =>
+        (PlayedMs > 0 && position < _position)
+        || (!string.IsNullOrEmpty(session) && !string.IsNullOrEmpty(playSessionId) && session != playSessionId);
+
+    // The same play keeps its IDs, so one saved before a crash is recognised if it was finished after all.
+    private readonly List<string> _ids = users.Select(_ => Guid.NewGuid().ToString("N")).ToList();
 
     /// <param name="position">Where the player is now, or null if it did not say.</param>
     public void Advance(long now, long? position, bool playing)
@@ -85,9 +90,9 @@ public class Listening(ItemInfo item, IReadOnlyList<UserRef> users, string? clie
         _playing = playing;
     }
 
-    public IEnumerable<Play> Finish() => users.Select(user => new Play
+    public IEnumerable<Play> Finish() => users.Select((user, n) => new Play
     {
-        Id = Guid.NewGuid().ToString("N"), User = user, Item = Item, StartedAt = _startedAt, EndedAt = _last,
+        Id = _ids[n], User = user, Item = Item, StartedAt = _startedAt, EndedAt = _last,
         PlayedMs = PlayedMs, Client = client, Device = device,
     });
 }

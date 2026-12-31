@@ -14,6 +14,13 @@ public sealed class PlayRecorder(ISessionManager sessions, Outbox outbox, ILogge
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
+        outbox.Snapshot = () =>
+        {
+            lock (_active)
+            {
+                return _active.Values.SelectMany(listening => listening.Finish()).ToList();
+            }
+        };
         sessions.PlaybackStart += OnStart;
         sessions.PlaybackProgress += OnProgress;
         sessions.PlaybackStopped += OnStopped;
@@ -45,7 +52,7 @@ public sealed class PlayRecorder(ISessionManager sessions, Outbox outbox, ILogge
         if (_active.TryGetValue(key, out var current))
         {
             var position = Position(e) ?? 0;
-            if (current.Item.Id == Id(audio) && !current.IsRestart(position))
+            if (current.Item.Id == Id(audio) && !current.IsRestart(position, e.PlaySessionId))
             {
                 current.Advance(now, position, !e.IsPaused);
                 return;
@@ -118,7 +125,7 @@ public sealed class PlayRecorder(ISessionManager sessions, Outbox outbox, ILogge
     private void Begin(string key, PlaybackProgressEventArgs e, Audio audio, long now)
     {
         var users = e.Users.Select(u => new UserRef(u.Id.ToString("N"), u.Username)).ToList();
-        var listening = new Listening(Describe(audio), users, e.ClientName, e.DeviceName, now, Position(e) ?? 0);
+        var listening = new Listening(Describe(audio), users, e.ClientName, e.DeviceName, now, Position(e) ?? 0, e.PlaySessionId);
         listening.Advance(now, null, !e.IsPaused);
         _active[key] = listening;
     }

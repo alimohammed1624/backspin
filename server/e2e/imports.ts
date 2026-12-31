@@ -93,6 +93,31 @@ try {
   assert.equal(new Set(tide.map((l: any) => l.trackId)).size, 1);
   assert.equal(tide.find((l: any) => l.feeds[0] === "jellyfin-reporting").startedAt, Date.UTC(2021, 6, 1, 10));
   step("imported plays join the same song in the library, at the right time");
+
+  // Someone else signs in while files are still being sent. None of them may end up with that person.
+  for (const n of [1, 2]) {
+    writeFileSync(join(work, `private-${n}.json`), JSON.stringify([song(`2019-0${n}-01T10:00:00Z`, `Private ${n}`, "Mine")]));
+  }
+  let release = () => {};
+  const waiting = new Promise<void>((resolve) => void (release = resolve));
+  let sent = 0;
+  await page.route("**/api/import/**", async (route) => {
+    sent++;
+    if (sent === 1) await waiting;
+    await route.continue();
+  });
+  await spotify.setInputFiles([1, 2].map((n) => join(work, `private-${n}.json`)));
+  while (!sent) await Bun.sleep(20);
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await page.getByLabel("Navidrome username").fill("alex");
+  await page.getByLabel("Password").fill("alex-demo");
+  await page.getByLabel("Password").press("Enter");
+  await page.getByText("Navidrome: alex").or(page.getByRole("button", { name: "Accounts and imports" })).first().waitFor();
+  release();
+  await Bun.sleep(2000);
+  const alex = (await page.context().cookies()).map((c) => `${c.name}=${c.value}`).join("; ");
+  assert.deepEqual(((await (await fetch(`${base}/api/listens`, { headers: { Cookie: alex } })).json()) as any).listens, []);
+  step("an upload never continues into someone else's history");
 } finally {
   await browser.close();
   rmSync(work, { recursive: true, force: true });

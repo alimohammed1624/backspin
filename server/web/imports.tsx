@@ -1,5 +1,5 @@
-import { useState } from "preact/hooks";
-import { api, type ImportReport } from "./api.ts";
+import { useEffect, useRef, useState } from "preact/hooks";
+import { api, currentViewer, type ImportReport } from "./api.ts";
 
 const plural = (n: number, one: string, many: string) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
 
@@ -13,7 +13,7 @@ const SKIPPED: Record<string, (n: number) => string> = {
 };
 
 function combine(reports: ImportReport[]): ImportReport {
-  const total: ImportReport = { added: 0, known: 0, skipped: {}, unreadable: 0, adjustedTimes: 0 };
+  const total: ImportReport = { added: 0, known: 0, skipped: {}, unreadable: 0, adjustedTimes: 0, maybeIncomplete: reports.some((r) => r.maybeIncomplete) };
   for (const r of reports) {
     for (const key of ["added", "known", "unreadable", "adjustedTimes"] as const) total[key] += r[key];
     for (const [reason, n] of Object.entries(r.skipped)) total.skipped[reason] = (total.skipped[reason] ?? 0) + n;
@@ -29,6 +29,7 @@ function Result({ report }: { report: ImportReport }) {
         {report.known > 0 && <li>{plural(report.known, "play was", "plays were")} already here</li>}
         {Object.entries(report.skipped).map(([reason, n]) => <li key={reason}>{SKIPPED[reason]?.(n) ?? `${n} left out`}</li>)}
         {report.unreadable > 0 && <li>{plural(report.unreadable, "row", "rows")} could not be read</li>}
+        {report.maybeIncomplete && <li>The newest plays may be missing. Stop Jellyfin for a moment, copy the file again and import it once more</li>}
         {report.adjustedTimes > 0 && (
           <li>{plural(report.adjustedTimes, "play", "plays")} during a clock change may be an hour off</li>
         )}
@@ -41,7 +42,7 @@ interface UploadProps {
   label: string;
   accept: string;
   multiple?: boolean;
-  path: () => string;
+  path: (fileName: string) => string;
   onDone: () => void;
 }
 
@@ -49,6 +50,9 @@ function Upload({ label, accept, multiple = false, path, onDone }: UploadProps) 
   const [busy, setBusy] = useState("");
   const [report, setReport] = useState<ImportReport | null>(null);
   const [error, setError] = useState("");
+  // False once the page is gone, for example after signing out.
+  const open = useRef(true);
+  useEffect(() => () => void (open.current = false), []);
 
   const start = async (event: { currentTarget: HTMLInputElement }) => {
     const input = event.currentTarget;
@@ -57,11 +61,13 @@ function Upload({ label, accept, multiple = false, path, onDone }: UploadProps) 
     setReport(null);
     setError("");
     const reports: ImportReport[] = [];
+    const viewer = currentViewer();
     try {
       for (const [i, file] of files.entries()) {
+        if (!open.current) return;
         setBusy(files.length > 1 ? `Importing file ${i + 1} of ${files.length}…` : "Importing…");
         try {
-          reports.push(await api<ImportReport>(path(), file));
+          reports.push(await api<ImportReport>(path(file.name), file, viewer));
         } catch (e) {
           throw new Error(`${file.name}: ${(e as Error).message}`);
         }
@@ -104,7 +110,7 @@ export function Imports({ jellyfin, onDone }: { jellyfin: boolean; onDone: () =>
       <p class="soft">
         Ask Spotify for your Extended streaming history, then choose the ZIP it sends you. Your location and IP address are not kept.
       </p>
-      <Upload label="Spotify ZIP or JSON files" accept=".zip,.json" multiple path={() => "import/spotify"} onDone={onDone} />
+      <Upload label="Spotify ZIP or JSON files" accept=".zip,.json" multiple path={(name) => `import/spotify?${new URLSearchParams({ name })}`} onDone={onDone} />
       <h3>Jellyfin Playback Reporting</h3>
       {jellyfin ? (
         <>

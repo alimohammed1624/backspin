@@ -36,11 +36,16 @@ test("Spotify ZIP: plays are added once, other kinds are counted, private fields
     "Spotify Extended Streaming History/ReadMe.pdf": strToU8("%PDF"),
   });
   expect(importSpotify(db, account.person_id, zip)).toEqual({
-    added: 2, known: 1, skipped: { podcasts: 1, audiobooks: 1, removedTracks: 1, videos: 1 }, unreadable: 2, adjustedTimes: 0,
+    added: 2, known: 1, skipped: { podcasts: 1, audiobooks: 1, removedTracks: 1, videos: 1 }, unreadable: 2, adjustedTimes: 0, maybeIncomplete: false,
   });
   expect(importSpotify(db, account.person_id, zip).added).toBe(0);
   expect(listens().map((l) => [l.started_at, l.counted])).toEqual([[Date.UTC(2024, 2, 1, 10), 1], [Date.UTC(2024, 2, 1, 10, 59, 55), 0]]);
   expect(JSON.stringify(db.query("SELECT * FROM observations").all())).not.toContain("203.0.113.9");
+});
+
+test("a video file chosen on its own is still not music", () => {
+  const report = importSpotify(db, account.person_id, file([spotify()]), "Streaming_History_Video_2024.json");
+  expect([report.added, report.skipped]).toEqual([0, { videos: 1 }]);
 });
 
 test("Spotify: wrong and damaged files are explained and change nothing", () => {
@@ -70,7 +75,7 @@ test("Playback Reporting: local time, own music only, odd lengths", () => {
     row({ 1: "someone" }), row({ 3: "Movie" }), row({ 0: "yesterday" }), row({ 0: "2026-10-25 02:30:00" }),
   ]);
   const report = importPlaybackReporting(db, account, data, "Europe/Berlin");
-  expect(report).toEqual({ added: 4, known: 0, skipped: { otherPeople: 1, notMusic: 1 }, unreadable: 1, adjustedTimes: 1 });
+  expect(report).toEqual({ added: 4, known: 0, skipped: { otherPeople: 1, notMusic: 1 }, unreadable: 1, adjustedTimes: 1, maybeIncomplete: false });
   expect(listens().map((l) => [l.started_at, l.estimated, l.counted]).slice(0, 3)).toEqual([
     [Date.UTC(2026, 6, 1, 10), 0, 1], [Date.UTC(2026, 6, 1, 11), 1, 1], [Date.UTC(2026, 6, 1, 12), 0, 0],
   ]);

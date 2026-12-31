@@ -80,5 +80,29 @@ await $`docker restart -t 8 ${values.name}-jellyfin-1`.quiet();
 await $`docker start ${values.name}-backspin-1`.quiet();
 await eventually(async () => assert.equal((await find(left.Name)).length, 2));
 step("plays survive an outage and a Jellyfin restart, including one that was still playing");
-assert.equal((await listens()).length, before + 5);
+
+// Two starts of one track with nothing in between, as some players send for a repeat.
+const again = (session: string, path: string, seconds: number) =>
+  send(`${jellyfin}/Sessions/Playing${path}`, {
+    ItemId: hum.Id, MediaSourceId: hum.Id, PlaySessionId: session, PositionTicks: seconds * 1e7, CanSeek: true, PlayMethod: "DirectPlay",
+  }, { Authorization: authorization });
+const hum = items.find((i) => i.Name === "Ferry Song");
+await again("first", "", 0);
+await Bun.sleep(2000);
+await again("second", "", 0);
+await Bun.sleep(2000);
+await again("second", "/Stopped", 2);
+await eventually(async () => assert.equal((await find(hum.Name)).length, 2));
+step("a repeat without a stop counts as two plays");
+
+await report(tide, "", 0);
+await Bun.sleep(35_000);
+await $`docker kill ${values.name}-jellyfin-1`.quiet();
+await $`docker start ${values.name}-jellyfin-1`.quiet();
+await eventually(async () => {
+  const played = (await find(tide.Name)).map((l) => l.playedMs);
+  assert.ok(played.some((ms) => ms > 20_000), `measured ${played}`);
+}, 180);
+step("a play cut off by a crash is not lost");
+assert.equal((await listens()).length, before + 8);
 step("nothing was sent twice");
