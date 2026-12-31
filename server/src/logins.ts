@@ -3,7 +3,11 @@ import type { Config, ServerKind } from "./config.ts";
 export interface Identity {
   id: string;
   name: string;
+  /** Navidrome only: signs requests as this user. Kept for the sign-in request, never stored. */
+  subsonic?: string;
 }
+
+export const MARKER_PREFIX = "backspin:";
 
 export class LoginFailed extends Error {
   constructor(message: string, readonly status: 401 | 409 | 429 | 502) {
@@ -52,7 +56,15 @@ export class Logins {
       const response = await this.call(server, "/auth/login", {
         method: "POST", headers, body: JSON.stringify({ username, password }),
       });
-      return this.identity(response, (b) => ({ id: b?.id, name: b?.username }));
+      let subsonic: string | undefined;
+      const identity = await this.identity(response, (b) => {
+        if (typeof b?.subsonicToken === "string" && typeof b?.subsonicSalt === "string") {
+          const login = { u: String(b.username), t: b.subsonicToken, s: b.subsonicSalt };
+          subsonic = new URLSearchParams({ ...login, v: "1.16.1", c: "backspin", f: "json" }).toString();
+        }
+        return { id: b?.id, name: b?.username };
+      });
+      return { ...identity, subsonic };
     }
     const deviceId = crypto.randomUUID();
     headers.Authorization = jellyfinHeader(deviceId);
@@ -60,6 +72,24 @@ export class Logins {
       method: "POST", headers, body: JSON.stringify({ Username: username, Pw: password }),
     });
     return this.finishJellyfin(response, deviceId);
+  }
+
+  /**
+   * Leaves a secret where only this user, and the plugin acting for them, can see
+   * it: the comment of a bookmark at the very start of a song. The plugin removes it.
+   */
+  async leaveMarker(subsonic: string, marker: string): Promise<void> {
+    const ask = async (request: string) => {
+      const response = await this.call("navidrome", `/rest/${request}&${subsonic}`);
+      const answer = ((await response.json().catch(() => null)) as any)?.["subsonic-response"];
+      if (answer?.status !== "ok") throw new Error(`Navidrome refused ${request.split("?")[0]}`);
+      return answer;
+    };
+    const taken = new Set(((await ask("getBookmarks?")).bookmarks?.bookmark ?? []).map((b: any) => b?.entry?.id));
+    const songs: any[] = (await ask("getRandomSongs?size=50")).randomSongs?.song ?? [];
+    const song = songs.find((s) => !taken.has(s.id));
+    if (!song) throw new Error("Navidrome has no song without a bookmark");
+    await ask(`createBookmark?${new URLSearchParams({ id: song.id, position: "0", comment: MARKER_PREFIX + marker })}`);
   }
 
   /** Reads who signed in, then ends the Jellyfin session this created. */

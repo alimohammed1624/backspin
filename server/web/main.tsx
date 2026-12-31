@@ -70,6 +70,8 @@ function App() {
     } catch (e) {
       if (e instanceof ApiError && e.signedOut) setMe(null);
       setError((e as Error).message);
+      // Another browser may have changed the accounts.
+      if (e instanceof ApiError && !e.signedOut) await api<Me>("me").then(setMe, () => {});
     }
   };
 
@@ -113,7 +115,7 @@ function App() {
             <span>
               {serverName[a.server]}: {a.username ?? "unknown name"}
               {a.waiting && (
-                <p class="soft">No plays from {serverName[a.server]} yet. Once its plugin is running, sign in again to connect them.</p>
+                <p class="soft">Waiting for the {serverName[a.server]} plugin. This can take a minute. If its plugin was set up again, sign out and back in.</p>
               )}
             </span>
             {!a.current && <button onClick={() => disconnect(a.server)}>Disconnect {serverName[a.server]}</button>}

@@ -36,6 +36,7 @@ type Fields = Record<string, unknown>;
 const EARLIEST = Date.UTC(2000, 0, 1);
 const DAY_MS = 86_400_000;
 const MAX_PLAYED_MS = 7 * DAY_MS;
+const CLOCK_SLACK_MS = 5000;
 const UNKNOWN_DURATION_MS = 10 * 60_000;
 const MAX_TEXT = 1000;
 export const MAX_PLAYS = 1000;
@@ -124,7 +125,8 @@ function parsePlay(value: unknown, server: ServerKind, now: number) {
   if (server === "jellyfin") item.id = plainGuid(item.id);
   const played = optionalMs(play, "playedMs");
   if (played !== null && played > MAX_PLAYED_MS) throw new Invalid("playedMs is longer than a week");
-  const playedMs = played === null ? null : Math.max(0, played);
+  if (played !== null && played < 0) throw new Invalid("playedMs is negative");
+  const playedMs = played;
 
   const time = (key: string) => optionalTime(play, key, now);
   const [started, ended, reported] = [time("startedAt"), time("endedAt"), time("reportedAt")];
@@ -132,15 +134,15 @@ function parsePlay(value: unknown, server: ServerKind, now: number) {
   let endedAt: number | null = null;
   if (started !== null) {
     if (ended !== null && ended < started) throw new Invalid("endedAt is before startedAt");
+    if (ended !== null && playedMs !== null && playedMs > ended - started + CLOCK_SLACK_MS) {
+      throw new Invalid("playedMs is longer than the time between startedAt and endedAt");
+    }
     range = [started, started];
     endedAt = ended ?? (playedMs === null ? null : started + playedMs);
-  } else if (ended !== null && playedMs !== null) {
-    range = [ended - playedMs, ended - playedMs];
-    endedAt = ended;
   } else if (reported !== null) {
     // The source does not say whether this is the start or the stop.
     range = [reported - (item.durationMs ?? UNKNOWN_DURATION_MS), reported];
-  } else throw new Invalid("Give startedAt, endedAt with playedMs, or reportedAt");
+  } else throw new Invalid("Give startedAt or reportedAt");
   if (range[0] < EARLIEST - DAY_MS) throw new Invalid("The play would start before 2000");
 
   const parsed: PlayInput = {
@@ -174,26 +176,27 @@ export function storePlays(db: Database, source: string, entries: { owner: Owner
     `UPDATE items SET described_at = ?, title = ?, artist = ?, album_artist = ?, album = ?, duration_ms = ?, path = ?,
        mbid = ?, isrc = ? WHERE id = ?`,
   );
+  const seen = db.query("SELECT 1 FROM observations WHERE feed = ? AND scope = ? AND source_id = ?");
   const insert = db.query(
     `INSERT INTO observations (person_id, account_id, item_id, feed, scope, source_id, start_lo, start_hi, ended_at,
        played_ms, client, device, received_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (feed, scope, source_id) DO NOTHING`,
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
   const now = Date.now();
   const changedItems = new Set<number>();
   const touched = new Map<number, Set<number>>();
   const added = entries.map(({ owner, play }) => {
+    const scope = owner.accountId === null ? `person:${owner.personId}` : `account:${owner.accountId}`;
+    // Sending an old play again changes nothing, not even the description of its track.
+    if (seen.get(play.feed, scope, play.sourceId)) return false;
     const description = describe(play.item);
     const known = findItem.get(source, play.item.id);
     const itemId = known?.id ?? Number(addItem.run(source, play.item.id, play.describedAt, ...description).lastInsertRowid);
     if (!known) changedItems.add(itemId);
-    const scope = owner.accountId === null ? `person:${owner.personId}` : `account:${owner.accountId}`;
-    const { changes } = insert.run(
+    insert.run(
       owner.personId, owner.accountId, itemId, play.feed, scope, play.sourceId,
       play.startLo, play.startHi, play.endedAt, play.playedMs, play.client, play.device, now,
     );
-    // Sending an old play again must not bring back an old description.
-    if (!changes) return false;
     touched.set(owner.personId, (touched.get(owner.personId) ?? new Set()).add(itemId));
     if (known && play.describedAt >= known.described_at) {
       const [next, current] = [JSON.stringify(description), JSON.stringify([
@@ -248,17 +251,19 @@ export function ingest(db: Database, server: ServerKind, body: unknown): IngestR
     .immediate();
 }
 
-/** Takes the full list of users the Navidrome plugin can see right now. */
+/** Takes the full list of users the Navidrome plugin can see right now. Answers with the markers it should remove. */
 export function ingestUsers(db: Database, server: ServerKind, body: unknown) {
   if (server !== "navidrome") throw new Invalid("Only the Navidrome plugin sends users");
   const { users } = fields(body, "body");
   if (!Array.isArray(users)) throw new Invalid("users must be a list");
   const parsed = users.map((value) => {
     const user = fields(value, "user");
-    return { key: required(exactText(user, "key"), "key"), name: required(exactText(user, "name"), "name") };
+    const markers = user.markers ?? [];
+    if (!Array.isArray(markers) || markers.some((m) => typeof m !== "string")) throw new Invalid("markers must be a list of texts");
+    return { key: required(exactText(user, "key"), "key"), name: required(exactText(user, "name"), "name"), markers: markers as string[] };
   });
-  if (new Set(parsed.map((u) => u.key)).size < parsed.length || new Set(parsed.map((u) => u.name.toLowerCase())).size < parsed.length) {
-    throw new Invalid("Each key and name may appear once");
-  }
+  if (new Set(parsed.map((u) => u.key)).size < parsed.length) throw new Invalid("Each key may appear once");
   db.transaction(() => updatePluginUsers(db, server, parsed)).immediate();
+  // Used or unknown, none of them is needed any more.
+  return { done: parsed.flatMap((u) => u.markers) };
 }

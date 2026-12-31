@@ -48,9 +48,11 @@ test("every report in a listen agrees with every other one", () => {
 });
 
 test("a very long repeat stays quick and pairs up", () => {
-  const plays = Array.from({ length: 12_000 }, (_, n) => [at("navidrome-live", n * MIN), at("jellyfin-live", n * MIN + 500)]).flat();
   const began = performance.now();
-  expect(groupPlays(plays)).toHaveLength(12_000);
+  for (const [length, gap, offset] of [[2001, 1.5 * MIN, 10_000], [4001, 1.5 * MIN, 50_000], [30_000, MIN, 500]] as const) {
+    const plays = Array.from({ length }, (_, n) => [at("navidrome-live", n * gap), at("jellyfin-live", n * gap + offset)]).flat();
+    expect(groupPlays(plays)).toHaveLength(length);
+  }
   expect(performance.now() - began).toBeLessThan(15_000);
 });
 

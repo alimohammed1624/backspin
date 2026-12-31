@@ -45,47 +45,82 @@ function playDistance(play: Play, o: Observation): number | null {
   return distance(play[0]!, o);
 }
 
-/** Keeps the pairing tables small. Only months of one track without a break get this large. */
-const MAX_TABLE = 4_000_000;
-
-/** Pairs two time-ordered lists without crossing: most pairs first, then the closest ones. */
-function align(left: Play[], right: Observation[]): [Play, Observation][] {
-  if (!left.length || !right.length) return [];
-  if (left.length * right.length > MAX_TABLE) {
-    const times = [...left.map((p) => p[0]!.start_hi), ...right.map((o) => o.start_hi)].sort((a, b) => a - b);
-    const middle = times[times.length >> 1]!;
-    let i = left.findIndex((p) => p[0]!.start_hi >= middle);
-    let j = right.findIndex((o) => o.start_hi >= middle);
-    if (i < 0) i = left.length;
-    if (j < 0) j = right.length;
-    if (i + j === 0) [i, j] = [left.length >> 1, right.length >> 1];
-    return [...align(left.slice(0, i), right.slice(0, j)), ...align(left.slice(i), right.slice(j))];
+/** First index from which `test` holds, for a test that never turns false again. */
+function firstWhere(length: number, test: (index: number) => boolean): number {
+  let [low, high] = [0, length];
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (test(middle)) high = middle;
+    else low = middle + 1;
   }
-  const width = right.length + 1;
-  const pairs = new Int32Array((left.length + 1) * width);
-  const cost = new Float64Array(pairs.length);
-  const better = (n: number, c: number, at: number) => n > pairs[at]! || (n === pairs[at]! && c < cost[at]!);
-  for (let i = left.length - 1; i >= 0; i--) {
-    for (let j = right.length - 1; j >= 0; j--) {
-      const at = i * width + j;
-      const [down, across, both] = [at + width, at + 1, at + width + 1];
-      const from = better(pairs[across]!, cost[across]!, down) ? across : down;
-      pairs[at] = pairs[from]!;
-      cost[at] = cost[from]!;
-      const d = playDistance(left[i]!, right[j]!);
-      if (d !== null && better(pairs[both]! + 1, cost[both]! + d, at)) {
-        pairs[at] = pairs[both]! + 1;
-        cost[at] = cost[both]! + d;
+  return low;
+}
+
+const reachOf = (o: Observation) => Math.max(o.start_hi, o.ended_at ?? 0);
+
+/**
+ * Pairs two time-ordered lists without crossing: most pairs first, then the
+ * closest ones. Each play only looks at observations near it in time, so memory
+ * grows with the length of the list and not with its square.
+ */
+function align(left: Play[], right: Observation[]): [Play, Observation][] {
+  const [m, n] = [left.length, right.length];
+  if (!m || !n) return [];
+  // Observations from `from[i]` up to `to[i]` may fit play i. Both only move forward.
+  const earliest = Float64Array.from(right, (o) => o.start_lo);
+  for (let j = n - 2; j >= 0; j--) earliest[j] = Math.min(earliest[j]!, earliest[j + 1]!);
+  const latest = Float64Array.from(right, reachOf);
+  for (let j = 1; j < n; j++) latest[j] = Math.max(latest[j]!, latest[j - 1]!);
+  const from = left.map((p) => {
+    const start = Math.min(...p.map((o) => o.start_lo)) - START_TOLERANCE_MS;
+    return firstWhere(n, (j) => latest[j]! >= start);
+  });
+  const to = left.map((p) => {
+    const end = Math.max(...p.map(reachOf)) + START_TOLERANCE_MS;
+    return firstWhere(n, (j) => earliest[j]! > end);
+  });
+  for (let i = m - 2; i >= 0; i--) from[i] = Math.min(from[i]!, from[i + 1]!);
+  for (let i = 1; i < m; i++) to[i] = Math.max(to[i]!, to[i - 1]!);
+
+  // Row i covers columns from[i] to to[i]. Left of it nothing more can pair, right of it row i adds nothing.
+  const rows: { pairs: Int32Array; cost: Float64Array }[] = new Array(m);
+  const at = (i: number, j: number): [number, number] => {
+    while (i < m && j > to[i]!) i++;
+    if (i >= m) return [0, 0];
+    const k = Math.max(j, from[i]!) - from[i]!;
+    return [rows[i]!.pairs[k]!, rows[i]!.cost[k]!];
+  };
+  const better = (a: [number, number], b: [number, number]) => a[0] > b[0] || (a[0] === b[0] && a[1] < b[1]);
+  const pairUp = (i: number, j: number): [number, number] | null => {
+    const d = j < n ? playDistance(left[i]!, right[j]!) : null;
+    if (d === null) return null;
+    const [count, cost] = at(i + 1, j + 1);
+    return [count + 1, cost + d];
+  };
+  for (let i = m - 1; i >= 0; i--) {
+    const width = to[i]! - from[i]! + 1;
+    rows[i] = { pairs: new Int32Array(width), cost: new Float64Array(width) };
+    for (let j = to[i]!; j >= from[i]!; j--) {
+      let top = at(i + 1, j);
+      if (j < to[i]!) {
+        const across = at(i, j + 1);
+        if (better(across, top)) top = across;
       }
+      const both = pairUp(i, j);
+      if (both && better(both, top)) top = both;
+      rows[i]!.pairs[j - from[i]!] = top[0];
+      rows[i]!.cost[j - from[i]!] = top[1];
     }
   }
+
   const result: [Play, Observation][] = [];
-  for (let i = 0, j = 0; i < left.length && j < right.length; ) {
-    const at = i * width + j;
-    const d = playDistance(left[i]!, right[j]!);
-    const both = at + width + 1;
-    if (d !== null && pairs[at] === pairs[both]! + 1 && cost[at] === cost[both]! + d) result.push([left[i++]!, right[j++]!]);
-    else if (pairs[at] === pairs[at + width] && cost[at] === cost[at + width]) i++;
+  const same = (a: [number, number] | null, b: [number, number]) => a !== null && a[0] === b[0] && a[1] === b[1];
+  for (let i = 0, j = 0; i < m && j < n; ) {
+    j = Math.max(j, from[i]!);
+    if (j >= n) break;
+    const here = at(i, j);
+    if (j <= to[i]! && same(pairUp(i, j), here)) result.push([left[i++]!, right[j++]!]);
+    else if (same(at(i + 1, j), here)) i++;
     else j++;
   }
   return result;
@@ -122,7 +157,7 @@ export function groupPlays(observations: Observation[]): Play[] {
       reach = -Infinity;
     }
     nearby.push(o);
-    reach = Math.max(reach, o.start_hi, o.ended_at ?? 0);
+    reach = Math.max(reach, reachOf(o));
   }
   if (nearby.length) finish();
   return result;

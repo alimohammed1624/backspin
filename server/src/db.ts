@@ -12,20 +12,19 @@ const MIGRATIONS = [
     -- Null while only the plugin has mentioned this user.
     user_id TEXT,
     username TEXT,
-    -- Until then, a plugin key reported under this username may be attached.
-    claim_until INTEGER NOT NULL DEFAULT 0,
+    -- Secret left in this user's own Navidrome account at sign-in. The plugin key that finds it is theirs.
+    marker TEXT UNIQUE,
     UNIQUE (server, user_id)
   );
   CREATE INDEX accounts_person ON accounts(person_id);
 
   -- Navidrome hides user IDs from plugins, so its plugin makes a key per user.
-  -- name is the username it last reported for that key, null once the key is gone.
+  -- name is the username it last reported for that key, for display. Null once the key is gone.
   CREATE TABLE plugin_keys (
     server TEXT NOT NULL,
     key TEXT NOT NULL,
     account_id INTEGER REFERENCES accounts(id),
-    name TEXT COLLATE NOCASE,
-    seen_at INTEGER NOT NULL,
+    name TEXT,
     PRIMARY KEY (server, key)
   );
   CREATE INDEX plugin_keys_account ON plugin_keys(account_id);

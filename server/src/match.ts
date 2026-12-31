@@ -43,6 +43,11 @@ class Groups {
   joinAll(items: Item[]) {
     for (const item of items) this.join(items[0]!.id, item.id);
   }
+  copy(): Groups {
+    const other = new Groups([]);
+    other.parent = new Map(this.parent);
+    return other;
+  }
 }
 
 function groupBy<T>(values: Iterable<T>, key: (value: T) => string | null): Map<string, T[]> {
@@ -75,81 +80,120 @@ function artistsAgree(a: Item, b: Item): boolean {
   return x === null || y === null || x === y;
 }
 
-const tagsAgree = (a: Item, b: Item) =>
-  titleKey(a.title) === titleKey(b.title) && artistsAgree(a, b) && durationsAgree(a, b);
-
 const versionOf = (i: Item) => alternateKinds(`${i.title} ${i.album ?? ""}`);
 
-/** Joins items that point at the same file. */
-function matchPaths(items: Item[], groups: Groups, uncertain: Set<number>) {
+const tagsAgree = (a: Item, b: Item) =>
+  titleKey(a.title) === titleKey(b.title) && versionOf(a) === versionOf(b) && artistsAgree(a, b) && durationsAgree(a, b);
+
+/** Splits items into runs of nearly equal length. A chain that drifts too far has no clear members. */
+function runsByDuration(items: Item[]): { run: Item[]; clear: boolean }[] {
+  const sorted = [...items].sort((a, b) => a.duration_ms! - b.duration_ms!);
+  const runs: Item[][] = [];
+  for (const item of sorted) {
+    const run = runs.at(-1);
+    if (run && item.duration_ms! - run.at(-1)!.duration_ms! <= DURATION_TOLERANCE_MS) run.push(item);
+    else runs.push([item]);
+  }
+  return runs.map((run) => ({ run, clear: run.at(-1)!.duration_ms! - run[0]!.duration_ms! <= DURATION_TOLERANCE_MS }));
+}
+
+/** Above this many files with one ending, such as "Disc 1/01.flac", the ending says nothing. */
+const MAX_SAME_ENDING = 64;
+
+/** Finds items that point at the same file. */
+function samePaths(items: Item[], uncertain: Set<number>): Item[][] {
+  const result: Item[][] = [];
   const withPath = items.filter((i) => i.path).map((item) => ({ item, parts: pathParts(item.path!) }));
   type Entry = (typeof withPath)[number];
 
-  // One server can give a file a new ID. Two of its libraries can also hold equal paths, so tags decide.
-  const pairs: [number, number][] = [];
+  const sameFile = new Map<Item, Item[]>();
+  // One server can give a file a new ID. Two of its libraries can also hold equal paths, so the tags must be equal.
   for (const same of groupBy(withPath, (e) => JSON.stringify([e.item.source, e.parts])).values()) {
-    for (const entry of same) {
-      const twin = same.find((other) => tagsAgree(entry.item, other.item))!;
-      pairs.push([entry.item.id, twin.item.id]);
+    if (same.length < 2) continue;
+    const members = same.map((e) => e.item);
+    const equal = groupBy(members, (i) =>
+      JSON.stringify([titleKey(i.title), artistKey(i.artist), versionOf(i), i.duration_ms === null]));
+    for (const list of equal.values()) {
+      const lists = list[0]!.duration_ms === null ? [list] : runsByDuration(list).filter((r) => r.clear).map((r) => r.run);
+      for (const one of lists) {
+        result.push(one);
+        for (const i of one) sameFile.set(i, one);
+      }
+    }
+    for (const i of members) {
+      if (members.some((other) => other !== i && !sameFile.get(i)?.includes(other) && tagsAgree(i, other))) uncertain.add(i.id);
     }
   }
-  for (const [a, b] of pairs) groups.join(a, b);
-  pairs.length = 0;
 
   const fits = (a: Entry, b: Entry, shared: number) => {
     if (a.item.source === b.item.source) return false;
-    // A whole library-relative path is enough, even when one server has not read the tags yet.
-    if (shared >= 3 && shared === Math.min(a.parts.length, b.parts.length)) return durationsAgree(a.item, b.item);
-    return tagsAgree(a.item, b.item);
+    if (shared >= 3 && durationsAgree(a.item, b.item)) {
+      // A whole library-relative path is enough, even before one server has read the tags.
+      if (shared === Math.min(a.parts.length, b.parts.length)) return true;
+      if (a.item.duration_ms !== null && b.item.duration_ms !== null && artistsAgree(a.item, b.item)) return true;
+    }
+    return shared >= 2 && tagsAgree(a.item, b.item);
   };
-  const byEnding = groupBy(withPath, (e) => (e.parts.length < 2 ? null : JSON.stringify(e.parts.slice(-2))));
-  for (const entries of byEnding.values()) {
-    // The best partners on another server. More than one file means a tie.
-    const best = (from: Entry): Entry[] => {
-      let top: Entry[] = [];
-      let length = 0;
-      for (const to of entries) {
-        const shared = sharedEnding(from.parts, to.parts);
-        if (shared < length || !fits(from, to, shared)) continue;
-        if (shared > length) [top, length] = [[], shared];
-        top.push(to);
-      }
-      return top;
-    };
-    const single = (top: Entry[]) => (new Set(top.map((e) => groups.find(e.item.id))).size === 1 ? top[0]! : null);
-    for (const entry of entries) {
-      const top = best(entry);
-      const partner = single(top);
-      if (!partner) {
-        if (top.length) uncertain.add(entry.item.id);
-        continue;
-      }
-      const back = single(best(partner));
-      if (back && groups.find(back.item.id) === groups.find(entry.item.id)) pairs.push([entry.item.id, partner.item.id]);
+  const ending = (e: Entry, n: number, title = "") => (e.parts.length < n ? null : JSON.stringify([title, e.parts.slice(-n)]));
+  const three = groupBy(withPath, (e) => ending(e, 3));
+  const two = groupBy(withPath, (e) => ending(e, 2, titleKey(e.item.title)));
+
+  // The best partners on another server. More than one file means a tie.
+  const best = (from: Entry): Item[] => {
+    const nearby = new Set([
+      ...(three.get(ending(from, 3) ?? "") ?? []),
+      ...(two.get(ending(from, 2, titleKey(from.item.title)) ?? "") ?? []),
+    ]);
+    if (nearby.size > MAX_SAME_ENDING) return [];
+    let top: Item[] = [];
+    let length = 0;
+    for (const to of nearby) {
+      const shared = sharedEnding(from.parts, to.parts);
+      if (shared < length || !fits(from, to, shared)) continue;
+      if (shared > length) [top, length] = [[], shared];
+      top.push(to.item);
+    }
+    return top;
+  };
+  const entryOf = new Map(withPath.map((e) => [e.item, e]));
+  const oneFile = (list: Item[]) => new Set(list.map((i) => entryOf.get(i)!.parts.join("/"))).size === 1;
+  for (const entry of withPath) {
+    const top = best(entry);
+    if (!top.length) continue;
+    if (!oneFile(top)) uncertain.add(entry.item.id);
+    else if (top.length === 1) {
+      const back = best(entryOf.get(top[0]!)!);
+      if (oneFile(back) && back.includes(entry.item)) result.push([entry.item, top[0]!]);
+    } else {
+      // Several IDs for one path on the other server. Join only if they are plainly one track.
+      if (top.every((i) => sameFile.get(top[0]!)?.includes(i))) result.push([entry.item, ...top]);
+      else uncertain.add(entry.item.id);
     }
   }
-  for (const [a, b] of pairs) groups.join(a, b);
+  return result;
 }
 
 /**
- * Joins each list of equal-looking items, unless their MusicBrainz IDs show they
- * are different recordings. Then the ones without an ID could be either.
+ * Joins each list of equal-looking items. Lists that share an item count as one,
+ * so no chain of them can connect two MusicBrainz recordings. If one would, none
+ * of its joins happen, and the items without an ID could be either.
  */
 function joinRecordings(lists: Item[][], items: Item[], groups: Groups, uncertain: Set<number>) {
-  const mbids = new Map<number, Set<string>>();
-  for (const item of items) {
-    if (!item.mbid) continue;
-    const root = groups.find(item.id);
-    mbids.set(root, (mbids.get(root) ?? new Set()).add(item.mbid));
+  const before = groups.copy();
+  const joined = groups.copy();
+  for (const list of lists) joined.joinAll(list);
+  const recordings = new Map<number, Set<string>>();
+  const known = new Set<number>();
+  for (const { id, mbid } of items) {
+    if (!mbid) continue;
+    known.add(before.find(id));
+    const root = joined.find(id);
+    recordings.set(root, (recordings.get(root) ?? new Set()).add(mbid));
   }
-  const agreed = lists.filter((list) => {
-    const roots = new Set(list.map((i) => groups.find(i.id)));
-    if (roots.size < 2) return false;
-    if (new Set([...roots].flatMap((r) => [...(mbids.get(r) ?? [])])).size <= 1) return true;
-    for (const i of list) if (!mbids.has(groups.find(i.id))) uncertain.add(i.id);
-    return false;
-  });
-  for (const list of agreed) groups.joinAll(list);
+  for (const list of lists) {
+    if ((recordings.get(joined.find(list[0]!.id))?.size ?? 0) <= 1) groups.joinAll(list);
+    else for (const i of list) if (!known.has(before.find(i.id))) uncertain.add(i.id);
+  }
 }
 
 /**
@@ -161,7 +205,7 @@ export function cluster(input: Item[]): Clusters {
   const groups = new Groups(items.map((i) => i.id));
   const uncertain = new Set<number>();
 
-  matchPaths(items, groups, uncertain);
+  joinRecordings(samePaths(items, uncertain), items, groups, uncertain);
   for (const same of groupBy(items, (i) => i.mbid).values()) groups.joinAll(same);
   joinRecordings([...groupBy(items, (i) => i.isrc).values()], items, groups, uncertain);
   joinRecordings(sameTimedTags(items, groups, uncertain), items, groups, uncertain);
@@ -182,20 +226,10 @@ function sameTimedTags(items: Item[], groups: Groups, uncertain: Set<number>): I
     return i.duration_ms === null || artist === null ? null : JSON.stringify([titleKey(i.title), artist, versionOf(i)]);
   });
   for (const same of timed.values()) {
-    same.sort((a, b) => a.duration_ms! - b.duration_ms! || a.id - b.id);
-    let run: Item[] = [];
-    const finish = () => {
-      if (run.at(-1)!.duration_ms! - run[0]!.duration_ms! <= DURATION_TOLERANCE_MS) result.push(run);
+    for (const { run, clear } of runsByDuration(same)) {
+      if (clear) result.push(run);
       else if (new Set(run.map((i) => groups.find(i.id))).size > 1) for (const i of run) uncertain.add(i.id);
-    };
-    for (const item of same) {
-      if (run.length && item.duration_ms! - run.at(-1)!.duration_ms! > DURATION_TOLERANCE_MS) {
-        finish();
-        run = [];
-      }
-      run.push(item);
     }
-    finish();
   }
   return result;
 }
@@ -230,7 +264,7 @@ function sameUntimedTags(items: Item[], groups: Groups, uncertain: Set<number>):
     const sameAlbum = fits.filter((c) => albumKey(first) && albumKey(c) === albumKey(first));
     const pool = sameAlbum.length ? sameAlbum : fits;
     const roots = new Set(pool.map((c) => groups.find(c.id)));
-    result.push(roots.size === 1 ? [...same, pool[0]!] : same);
+    result.push(roots.size === 1 ? [...same, ...pool] : same);
     if (roots.size > 1) for (const i of same) uncertain.add(i.id);
   }
   return result;

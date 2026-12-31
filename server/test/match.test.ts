@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { cluster, type Item } from "../src/match.ts";
-import { artistKey, normalize, titleKey } from "../src/normalize.ts";
+import { alternateKinds, artistKey, normalize, titleKey } from "../src/normalize.ts";
 
 let nextId = 1;
 const item = (over: Partial<Item>): Item => ({
@@ -33,7 +33,8 @@ test("names compare without case, accents or punctuation, in any script", () => 
   expect(titleKey("Remastered")).toBe("remastered");
   expect(artistKey("Band feat. Guest")).toBe("band");
   expect(artistKey("AC/DC")).toBe("ac dc");
-  expect(artistKey("[Unknown Artist]")).toBeNull();
+  for (const name of ["[Unknown Artist]", "[unknown]", "Unknown", "Various Artists"]) expect(artistKey(name)).toBeNull();
+  for (const album of ["In Concert", "En Vivo", "Orchestral Versions"]) expect(alternateKinds(album)).not.toBe("");
 });
 
 test("the same file matches through different mount points", () => {
@@ -120,6 +121,45 @@ test("different recording IDs also win over an ISRC and over a missing length", 
   expectGroups([item({ mbid: "a" }), item({ source: "jellyfin", mbid: "b", duration_ms: null })], [[0], [1]]);
 });
 
+test("no chain of matches can connect two recording IDs", () => {
+  const clash = { title: "Clash", duration_ms: null };
+  expectGroups([item({ ...clash, album: "One", mbid: "a" }), item({ ...clash, album: "Two", mbid: "b" }), item({ title: "Clash", source: "jellyfin", album: "Three" })],
+    [[0], [1], [2]], [2]);
+  const path = "A/B/1.mp3";
+  expectGroups(
+    [item({ title: "X", path, isrc: "I1" }), item({ title: "X", path, isrc: "I2" }),
+     item({ title: "Y", mbid: "a", isrc: "I1" }), item({ title: "Z", mbid: "b", isrc: "I2" })],
+    [[0, 1], [2], [3]], [0, 1],
+  );
+});
+
+test("one path used by several artists on a server stays apart", () => {
+  const same = { path: "Disc/01.flac", title: "Intro" };
+  expectGroups([item({ ...same, artist: "Ada" }), item({ ...same, artist: "Bea" }), item({ ...same, artist: "Unknown artist" })], [[0], [1], [2]], [0, 1, 2]);
+  expectGroups([100_000, 103_000, 106_000].map((duration_ms) => item({ ...same, duration_ms })), [[0], [1], [2]], [0, 1, 2]);
+});
+
+test("full paths on both servers match by their shared ending", () => {
+  expectGroups(
+    [item({ path: "/music/Band/Album/1.mp3", title: "One" }), item({ source: "jellyfin", path: "/media/tunes/Band/Album/1.mp3", title: "Track 1" }),
+     item({ source: "jellyfin", path: "/media/tunes/Other/Album/1.mp3", title: "Track 1", artist: "Other" })],
+    [[0, 1], [2]],
+  );
+  expectGroups(
+    [item({ path: "Disc/01.flac", album: "Studio" }),
+     item({ source: "jellyfin", path: "/m/X/Disc/01.flac", album: "Acoustic", artist: "Unknown artist", duration_ms: null })],
+    [[0], [1]],
+  );
+});
+
+test("thousands of files named alike stay quick", () => {
+  const items = Array.from({ length: 30_000 }, (_, n) =>
+    item({ source: n % 2 ? "jellyfin" : "navidrome", title: `T${n >> 1}`, artist: `A${n >> 1}`, path: `/m/A${n >> 1}/Disc 1/01.flac` }));
+  const began = performance.now();
+  expect(new Set(cluster(items).track.values()).size).toBe(15_000);
+  expect(performance.now() - began).toBeLessThan(5000);
+});
+
 test("Spotify tracks find the right album, or the only candidate", () => {
   const spotify = { source: "spotify", duration_ms: null };
   expectGroups(
@@ -133,4 +173,30 @@ test("Spotify tracks find the right album, or the only candidate", () => {
     [[0], [1], [2]], [2],
   );
   expectGroups([item({ artist: "Guest", album_artist: "Band" }), item({ ...spotify, artist: "Band" })], [[0, 1]]);
+});
+
+test("random mixes of tags group the same way in any order, and never join two recording IDs", () => {
+  let state = 11;
+  const random = (n: number) => {
+    state = (state + 0x6d2b79f5) | 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) % n;
+  };
+  const pick = <T>(values: T[]): T => values[random(values.length)]!;
+  for (let run = 0; run < 20_000; run++) {
+    const items = Array.from({ length: 2 + random(8) }, () => item({
+      source: pick(["navidrome", "jellyfin", "spotify"]), title: pick(["S", "S (Live)", "T"]), artist: pick(["A", "B", "Unknown artist"]),
+      album: pick(["X", "Live in P", null]), duration_ms: pick([null, 100_000, 102_000, 104_000, 106_000]),
+      path: pick([null, "A/X/1.mp3", "B/X/1.mp3", "/m/A/X/1.mp3", "X/1.mp3"]), mbid: pick([null, null, "a", "b"]), isrc: pick([null, null, "i", "j"]),
+    }));
+    const view = (order: number[]) => {
+      const { track, uncertain } = cluster(order.map((index, id) => ({ ...items[index]!, id: id + 1 })));
+      const groups = [...Map.groupBy(order, (_, id) => track.get(id + 1)!).values()].map((g) => g.sort());
+      for (const g of groups) expect(new Set(g.map((index) => items[index]!.mbid).filter(Boolean)).size).toBeLessThan(2);
+      return JSON.stringify([groups.map(String).sort(), order.filter((_, id) => uncertain.has(id + 1)).sort()]);
+    };
+    const order = items.map((_, index) => index);
+    expect(view([...order].sort(() => random(3) - 1))).toBe(view(order));
+  }
 });

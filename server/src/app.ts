@@ -4,12 +4,15 @@ import { join, normalize as normalizePath } from "node:path";
 import type { Config, ServerKind } from "./config.ts";
 import { ingest, ingestUsers, Invalid, plainGuid } from "./ingest.ts";
 import { type Identity, LoginFailed, Logins } from "./logins.ts";
-import { type Account, accountForLogin, accountsOf, awaitsPlugin, linkAccount, LinkConflict, unlinkAccount } from "./people.ts";
+import { type Account, accountForLogin, accountsOf, awaitsPlugin, linkAccount, LinkConflict, newMarker, unlinkAccount } from "./people.ts";
 
 const COOKIE = "backspin_session";
 const SESSION_MS = 90 * 86_400_000;
-const MAX_ATTEMPTS = 10;
-const ATTEMPT_WINDOW_MS = 5 * 60_000;
+/**
+ * Failed sign-ins allowed per caller. The first limit stays below Navidrome's own
+ * five per 20 seconds, which everyone using backspin shares.
+ */
+const ATTEMPT_LIMITS = [{ count: 4, ms: 25_000 }, { count: 10, ms: 5 * 60_000 }];
 const MAX_INGEST_BYTES = 8 * 1024 * 1024;
 const MAX_FORM_BYTES = 16 * 1024;
 
@@ -55,7 +58,7 @@ async function readJson(request: Request, limit: number): Promise<any> {
 export function createApp(config: Config, db: Database) {
   const logins = new Logins(config);
   /** Failed sign-ins and new Quick Connect codes, counted per caller. */
-  const attempts = new Map<string, { count: number; resets: number }>();
+  const attempts = new Map<string, number[]>();
   const tokens = (Object.keys(config.servers) as ServerKind[]).map((kind) => ({
     kind, hash: sha256(config.servers[kind]!.token),
   }));
@@ -85,21 +88,28 @@ export function createApp(config: Config, db: Database) {
 
   function countAttempt(key: string) {
     const now = Date.now();
-    for (const [k, a] of attempts) if (a.resets < now) attempts.delete(k);
-    const entry = attempts.get(key) ?? { count: 0, resets: now + ATTEMPT_WINDOW_MS };
-    if (++entry.count > MAX_ATTEMPTS) throw new HttpError(429, "Too many attempts. Wait a few minutes and try again");
-    attempts.set(key, entry);
+    const oldest = now - ATTEMPT_LIMITS.at(-1)!.ms;
+    for (const [k, times] of attempts) if (times.at(-1)! < oldest) attempts.delete(k);
+    const times = (attempts.get(key) ?? []).filter((t) => t > oldest);
+    if (ATTEMPT_LIMITS.some(({ count, ms }) => times.filter((t) => t > now - ms).length >= count)) {
+      throw new HttpError(429, "Too many attempts. Wait a few minutes and try again");
+    }
+    attempts.set(key, [...times, now]);
   }
 
   /** With `linkTo`, adds the account to that person. Otherwise starts a session for the account. */
-  function completeLogin(request: Request, server: ServerKind, who: Identity, linkTo: Account | null): Response {
-    const account = db
+  async function completeLogin(request: Request, server: ServerKind, who: Identity, linkTo: Account | null): Promise<Response> {
+    const { account, marker } = db
       .transaction(() => {
         const found = accountForLogin(db, server, server === "jellyfin" ? { ...who, id: plainGuid(who.id) } : who);
         if (linkTo) linkAccount(db, linkTo.person_id, found);
-        return found;
+        return { account: found, marker: who.subsonic && awaitsPlugin(db, found) ? newMarker(db, found) : null };
       })
       .immediate();
+    if (marker) {
+      // Signing in still works without it. The page then says no plays have arrived yet.
+      await logins.leaveMarker(who.subsonic!, marker).catch((e) => console.warn("Could not mark a Navidrome account:", e.message));
+    }
     if (linkTo) return json(describe(linkTo));
     endSession(request);
     db.query("DELETE FROM sessions WHERE expires_at < ?").run(Date.now());
@@ -171,8 +181,7 @@ export function createApp(config: Config, db: Database) {
       return json(ingest(db, server, await readJson(request, MAX_INGEST_BYTES)));
     }
     if (route === "POST /api/plugin/users") {
-      ingestUsers(db, pluginServer(request), await readJson(request, MAX_INGEST_BYTES));
-      return json({ ok: true });
+      return json(ingestUsers(db, pluginServer(request), await readJson(request, MAX_INGEST_BYTES)));
     }
 
     // Browser routes. A page on another site must not be able to act for the viewer.
@@ -195,7 +204,7 @@ export function createApp(config: Config, db: Database) {
         if (typeof username !== "string" || !username.trim() || typeof password !== "string") {
           throw new HttpError(400, "Enter a username and password");
         }
-        const key = JSON.stringify([caller, server, username.trim().toLowerCase()]);
+        const key = JSON.stringify([caller, "password"]);
         countAttempt(key);
         const who = await logins.password(server, username.trim(), password);
         attempts.delete(key);

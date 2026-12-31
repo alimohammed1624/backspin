@@ -28,10 +28,11 @@ the service leaves work for them to collect.
 - Accounts are keyed by server and user ID, never by username alone.
 - Navidrome gives plugins usernames but no user IDs, and a name can later belong
   to someone else. Its plugin therefore makes a lasting key for each user,
-  recognised by that user's own scrobble history, and regularly sends the full
-  list of keys with their current usernames. A key joins an account only when
-  that username has signed in within the last day and the list is less than two
-  minutes old. Until then its plays are kept, but nobody can see them.
+  recognised by that user's own scrobble history.
+- A key joins an account by proof, never by name. Signing in leaves a random
+  secret in that person's own Navidrome account, as the comment of a bookmark at
+  the start of a song. The plugin finds it, reports it with the user's key and
+  removes it. Until then the plays are kept, but nobody can see them.
 - People see only their own history. There is no shared view.
 - Plugins use a separate secret token, which cannot read history.
 
@@ -83,7 +84,9 @@ Each listen takes at most one observation from each feed, and every observation
 in it must agree with all the others. Feeds are added one at a time, most precise
 first. Each is paired in time order, making as many pairs as possible and then
 choosing the closest, so a track on repeat pairs up correctly. A time that may be
-the start or the stop fits anywhere within a measured play, pauses included. The most precise source supplies the time and
+the start or the stop fits anywhere within a measured play, pauses included.
+Pairs never cross in time, so two devices playing one track at once may leave a
+report unpaired. The most precise source supplies the time and
 played duration. The result must not depend on the order in which data arrived.
 
 ## 4. Matching tracks
@@ -91,18 +94,26 @@ played duration. The result must not depend on the order in which data arrived.
 First match wins:
 
 1. The same server and item ID seen before.
-2. The same file on both servers. Either the whole library-relative path matches,
-   if it has at least three parts and the lengths do not differ, or a shared
-   ending of at least two parts matches along with title, artist and length.
+2. The same file on both servers, going by the longest shared path ending:
+   - the whole library-relative path, if it has at least three parts and the
+     lengths do not differ;
+   - at least three parts, with equal lengths and artists that do not differ;
+   - at least two parts, with tags and lengths that do not differ.
+
+   Endings shared by very many files are ignored.
 3. MusicBrainz recording ID.
 4. ISRC.
 5. Same normalised title and artist, with durations within 3 seconds.
 6. For Spotify, which gives no duration: same title, artist and album, or title
    and artist if only one track fits.
 
-Steps 4 to 6 never join tracks that carry different MusicBrainz recording IDs.
+No step joins tracks that carry different MusicBrainz recording IDs, not even
+through a third track that matches both.
 Steps 5 and 6 need a known artist, and never join live, remix, acoustic or
 similar versions with the original, whether the title or the album says so.
+
+Two IDs for one path on one server are the same track only if their tags are
+equal.
 
 If several tracks fit equally well, none is chosen and the track is counted as
 uncertain. Tracks that match nothing are kept, so they still count.

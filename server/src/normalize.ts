@@ -40,17 +40,20 @@ export const titleKey = remember((title) => {
   return normalize(stripped || title);
 });
 
+const NOBODY = new Set(["", "unknown", "unknown artist", "various", "various artists", "va"]);
+
 /** Null when the name says nothing about who made the track. */
 export function artistKey(artist: string | null): string | null {
   const key = primaryArtist(artist ?? "");
-  return key === "" || key === "unknown artist" || key === "various artists" ? null : key;
+  return NOBODY.has(key) ? null : key;
 }
 const primaryArtist = remember((artist) => {
   const primary = artist.split(/\s+(?:feat\.?|ft\.?|featuring)\s+|\s*;\s*|\s+[•/]\s+/i)[0]!.trim();
   return normalize(primary || artist);
 });
 
-const ALTERNATE = /\b(?:live|unplugged|acoustic|remix(?:es|ed)?|demos?|instrumentals?|karaoke|sessions?)\b/g;
+const ALTERNATE =
+  /\b(?:live|(?:in|en) concert|en (?:vivo|directo)|ao vivo|unplugged|acoustic|orchestral|a ?cappella|remix(?:es|ed)?|demos?|instrumentals?|karaoke|sessions?)\b/g;
 
 /** Kinds of alternate version named by a title or its album, such as "live". */
 export const alternateKinds = remember((text) => [...new Set(normalize(text).match(ALTERNATE) ?? [])].sort().join(" "));

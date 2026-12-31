@@ -44,7 +44,6 @@ const fromJellyfin = items.map((i) => ({
   feed: "live", id: `smoke-j-${i.Id}`, user: { id: jelly.User.Id, name: "sam" }, startedAt: at(i.Path) + 2000, playedMs: i.RunTimeTicks / 10_000, client: "smoke",
   item: { id: i.Id, title: i.Name, artist: i.Artists.join("; "), albumArtist: i.AlbumArtist, album: i.Album, durationMs: i.RunTimeTicks / 10_000, path: i.Path, mbid: i.ProviderIds?.MusicBrainzRecording },
 }));
-assert.equal((await request(`${backspin}/api/plugin/users`, { users: [{ key: "smoke-sam", name: "sam" }] }, plugin("navidrome"))).status, 200);
 for (const [server, plays] of [["navidrome", fromNavidrome], ["jellyfin", fromJellyfin]] as const) {
   const { status, body } = await request(`${backspin}/api/plugin/plays`, { plays }, plugin(server));
   assert.equal(status, 200);
@@ -55,6 +54,15 @@ step("both servers' tracks are accepted");
 
 const { cookie } = await request(`${backspin}/api/login`, { server: "navidrome", username: "sam", password: "sam-demo" });
 const auth = { Cookie: cookie };
+// What the Navidrome plugin does: find the marker that signing in left, report it, then remove it.
+const subsonic = "u=sam&p=sam-demo&v=1.16.1&c=smoke&f=json";
+const bookmarks = (await request(`${navidrome}/rest/getBookmarks?${subsonic}`)).body["subsonic-response"].bookmarks.bookmark ?? [];
+const marks = bookmarks.filter((b: any) => b.comment?.startsWith("backspin:"));
+const markers = marks.map((b: any) => b.comment.slice("backspin:".length));
+const report = await request(`${backspin}/api/plugin/users`, { users: [{ key: "smoke-sam", name: "sam", markers }] }, plugin("navidrome"));
+assert.deepEqual(report.body, { done: markers });
+for (const b of marks) await request(`${navidrome}/rest/deleteBookmark?${subsonic}&id=${b.entry.id}`);
+step("signing in proves which Navidrome user this is");
 const me = (await request(`${backspin}/api/me`, undefined, auth)).body;
 if (me.accounts.length === 1) {
   const code = (await request(`${backspin}/api/quick-connect`, {}, auth)).body;
