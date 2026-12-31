@@ -27,7 +27,7 @@ export interface Rewind {
   days: number;
   /** First day with any known play. Null when there is no history at all. */
   knownSince: string | null;
-  totals: { listens: number; playedMs: number; estimated: number; skips: number; artists: number; tracks: number };
+  totals: { listens: number; playedMs: number; estimated: number; untimed: number; skips: number; artists: number; tracks: number };
   top: { artists: Ranked[]; albums: Ranked[]; tracks: Ranked[] };
   /** Listens by groove and hour of the day. The first groove is the earliest. */
   record: { unit: "day" | "week" | "month" | "year"; grooves: { from: string; hours: number[] }[] };
@@ -48,7 +48,7 @@ export interface Change {
 const DAY_MS = 86_400_000;
 const TOP = 10;
 /** Before this much history, everything would look new. */
-const HISTORY_NEEDED_MS = 30 * DAY_MS;
+const HISTORY_NEEDED_DAYS = 30;
 const COMEBACK_DAYS = 180;
 
 interface Track {
@@ -109,6 +109,10 @@ class Count<K> extends Map<K, Tally> {
 }
 
 const iso = (local: number) => new Date(local).toISOString().slice(0, 10);
+const monthAfter = (month: string) => {
+  const [year, number] = month.split("-").map(Number) as [number, number];
+  return new Date(Date.UTC(year, number, 1)).toISOString().slice(0, 7);
+};
 
 export function rewind(db: Database, personId: number, period: Period): Rewind {
   const { start, end, zone } = period;
@@ -147,7 +151,8 @@ export function rewind(db: Database, personId: number, period: Period): Rewind {
   const result: Rewind = {
     from: period.from, to: period.to, days, knownSince: known === null ? null : day(known),
     totals: {
-      listens: inside.length, playedMs, estimated: inside.filter((l) => l.estimated).length,
+      listens: inside.length, playedMs, estimated: inside.filter((l) => l.estimated && l.played !== null).length,
+      untimed: inside.filter((l) => l.played === null).length,
       skips: all.reduce((n, l) => n + (l.counted || l.at < start || l.at >= end ? 0 : 1), 0),
       artists: artists.size, tracks: songs.size,
     },
@@ -182,7 +187,7 @@ export function rewind(db: Database, personId: number, period: Period): Rewind {
   }
 
   // --- New and returning artists
-  if (known <= start - HISTORY_NEEDED_MS) {
+  if (day(known) <= iso(firstDay - HISTORY_NEEDED_DAYS * DAY_MS)) {
     const earlierTracks = new Set<number>();
     const last = new Map<string, { at: number; listens: number }>();
     const isNew = new Map<string, number>();
@@ -237,25 +242,20 @@ export function rewind(db: Database, personId: number, period: Period): Rewind {
   // --- Stretches of months that belonged to one artist
   if (days >= 180 && inside.length >= 100) {
     const months = Map.groupBy(inside, (l) => day(l.at).slice(0, 7));
-    const eras: { key: string; from: number; to: number; listens: number; total: number }[] = [];
-    let previousMonth = "";
+    const eras: { key: string; from: number; to: number; listens: number; total: number; month: string }[] = [];
     for (const [month, plays] of months) {
       const share = new Count<string>();
       for (const l of plays) if (tracks.get(l.track)!.artistKey) share.add(tracks.get(l.track)!.artistKey, 0);
       const [lead] = [...share].sort((a, b) => b[1].listens - a[1].listens || (a[0] < b[0] ? -1 : 1));
-      const next = new Date(`${previousMonth || "1970-01"}-15`);
-      next.setUTCMonth(next.getUTCMonth() + 1);
-      const follows = next.toISOString().slice(0, 7) === month;
-      previousMonth = month;
       if (!lead || lead[1].listens < 8 || lead[1].listens / plays.length < 0.2) continue;
       const own = plays.filter((l) => tracks.get(l.track)!.artistKey === lead[0]);
       const [from, to] = [own[0]!.at, own.at(-1)!.at];
       const era = eras.at(-1);
-      if (era && follows && era.key === lead[0]) {
-        Object.assign(era, { to, listens: era.listens + lead[1].listens, total: era.total + plays.length });
-      } else eras.push({ key: lead[0], from, to, listens: lead[1].listens, total: plays.length });
+      if (era && era.key === lead[0] && monthAfter(era.month) === month) {
+        Object.assign(era, { to, month, listens: era.listens + lead[1].listens, total: era.total + plays.length });
+      } else eras.push({ key: lead[0], from, to, listens: lead[1].listens, total: plays.length, month });
     }
-    if (new Set(eras.map((e) => e.key)).size >= 2) {
+    if (eras.length) {
       result.eras = eras
         .sort((a, b) => b.listens - a.listens)
         .slice(0, 6)
@@ -285,6 +285,7 @@ function pressRecord(times: number[], firstDay: number, days: number): Rewind["r
   };
   const count = index(firstDay + (days - 1) * DAY_MS) + 1;
   const grooves = Array.from({ length: count }, (_, n) => ({ from: iso(startOf(n)), hours: new Array<number>(24).fill(0) }));
-  for (const local of times) grooves[index(local)]!.hours[new Date(local).getUTCHours()]!++;
+  // A clock set back at midnight repeats part of the day before the first one.
+  for (const local of times) grooves[Math.min(Math.max(index(local), 0), count - 1)]!.hours[new Date(local).getUTCHours()]!++;
   return { unit, grooves };
 }

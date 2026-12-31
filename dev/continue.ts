@@ -63,7 +63,11 @@ try {
   await player.getByText("My Media").first().waitFor();
 
   const page = await context.newPage();
-  page.on("dialog", (d: any) => d.accept());
+  const questions: string[] = [];
+  page.on("dialog", (d: any) => {
+    questions.push(d.message());
+    return d.accept();
+  });
   await page.goto(backspin!);
   await page.getByLabel("Navidrome username").fill("sam");
   await page.getByLabel("Password").fill("sam-demo");
@@ -115,6 +119,33 @@ try {
   const restored = (await subsonic("getPlayQueueByIndex")).playQueueByIndex;
   assert.deepEqual([restored.entry.map((e: any) => e.title), restored.currentIndex, restored.position], [queue, 1, 30_000]);
   step("the replaced queue can be put back exactly");
+
+  // The page has seen the web player paused. Then it starts playing.
+  await eventually(async () => assert.equal(await page.getByText(/Asking/).count(), 0), 30);
+  await player.bringToFront();
+  await player.locator(".nowPlayingBar .playPauseButton").first().click();
+  await eventually(async () => assert.equal((await playing()).paused, false), 30);
+  await page.bringToFront();
+  questions.length = 0;
+  const navidromeQueue = page.locator("section", { has: page.getByRole("heading", { name: "What's Left?" }) });
+  await navidromeQueue.getByRole("button", { name: /Continue on .*Jellyfin Web/ }).click();
+  await page.getByText(/Moved to .*Jellyfin Web/).waitFor();
+  assert.deepEqual(questions.map((q) => /is playing. Replace/.test(q)), [true]);
+  step("a device that started playing after the page looked is asked about first");
+
+  // A queue that holds one track twice.
+  const twice = ["Slow Tide", "Snjór", "Slow Tide", "Ferry Song"];
+  await subsonic("savePlayQueueByIndex", [...twice.map((t) => ["id", id(t)] as [string, string]), ["currentIndex", "2"], ["position", "10000"]]);
+  await page.getByRole("button", { name: "Look again" }).click();
+  await page.getByText("at 0:10, track 3 of 4").waitFor();
+  await page.locator("section", { has: page.getByText("at 0:10, track 3 of 4") }).getByRole("button", { name: /Continue on .*Jellyfin Web/ }).click();
+  await page.getByText(/Moved to .*Jellyfin Web/).waitFor();
+  await eventually(async () => {
+    const now = await playing();
+    assert.equal(now.title, "Slow Tide");
+    assert.ok(now.seconds >= 9 && now.seconds < 60, `at ${now.seconds} s`);
+  }, 40);
+  step("a track that is in the queue twice continues in the right place");
 } catch (error) {
   for (const [n, p] of context.pages().entries()) await shot(p, `continue-failure-${n}`);
   throw error;

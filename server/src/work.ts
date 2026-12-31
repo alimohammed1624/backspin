@@ -29,6 +29,8 @@ type Handler = (db: Database, subject: number, answer: Answer) => void;
 /** A plugin that took work and went quiet has probably restarted. */
 const RETAKE_MS = 60_000;
 const EXPIRES_MS = 10 * 60_000;
+/** Loading a queue twice would restart the music, so it is given up instead of handed out again. */
+const ONCE = new Set(["queue-load", "queue-pause"]);
 const NO_PLUGIN = { navidrome: "The Navidrome plugin does not know you yet. Sign in to Navidrome here again, then wait a minute", jellyfin: "" };
 export const NO_ANSWER = "The plugin did not answer. Check that it is running";
 
@@ -77,7 +79,11 @@ export class Workbench {
   }
 
   private expire() {
-    const old = this.db.query<Row, [number]>("SELECT * FROM work WHERE created_at < ?").all(Date.now() - EXPIRES_MS);
+    const now = Date.now();
+    const old = this.db
+      .query<Row & { taken_at: number; created_at: number }, [number, number]>("SELECT * FROM work WHERE created_at < ? OR (taken_at > 0 AND taken_at < ?)")
+      .all(now - EXPIRES_MS, now - RETAKE_MS)
+      .filter((row) => row.created_at < now - EXPIRES_MS || ONCE.has(row.kind));
     if (!old.length) return;
     this.db.transaction(() => {
       for (const row of old) {

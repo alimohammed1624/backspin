@@ -91,11 +91,54 @@ test("a device that is playing is asked about first, and its queue can be put ba
   expect(await call("queues/move", toWeb)).toMatchObject({ status: 409, body: { playing: true } });
   const { body } = await call("queues/move", { ...toWeb, interrupt: true });
   await answer("jellyfin", { found: [[item("j1", "One")]] }, "queue-find");
-  await answer("jellyfin", {}, "queue-load");
+  // What the plugin found when it replaced the queue is what can be put back.
+  expect((await answer("jellyfin", { before: { songs: ["j8", "j9"], index: 1, positionMs: 5000 } }, "queue-load")).interrupt).toBe(true);
   expect((await call(`queues/move?id=${body.id}`)).body.canUndo).toBe(true);
   expect((await call("queues/undo", { id: body.id })).status).toBe(200);
   expect(await answer("jellyfin", {}, "queue-load")).toMatchObject({ songs: ["j8", "j9"], index: 1, positionMs: 5000 });
   expect((await call("queues/undo", { id: body.id })).status).toBe(409);
+});
+
+test("a device that started playing meanwhile is left alone", async () => {
+  await look(saved(["One"], 0), web());
+  const { body } = await call("queues/move", toWeb);
+  await answer("jellyfin", { found: [[item("j1", "One")]] }, "queue-find");
+  const [load] = held.jellyfin!.splice(0, 1);
+  expect(load.interrupt).toBe(false);
+  await plugin("jellyfin", "work", { done: [{ id: load.id, error: "playing" }] });
+  expect((await call(`queues/move?id=${body.id}`)).body).toMatchObject({ state: "failed", playing: true });
+});
+
+test("putting a queue back can be tried again if it fails", async () => {
+  await look(saved(["One"], 0), web());
+  const { body } = await call("queues/move", toWeb);
+  await answer("jellyfin", { found: [[item("j1", "One")]] }, "queue-find");
+  await answer("jellyfin", { before: { songs: ["j8"], index: 0, positionMs: 0 } }, "queue-load");
+  await call("queues/undo", { id: body.id });
+  const [load] = (await plugin("jellyfin", "work", {})).body.work;
+  await plugin("jellyfin", "work", { done: [{ id: load.id, error: "gone" }] });
+  expect((await call(`queues/move?id=${body.id}`)).body.canUndo).toBe(true);
+});
+
+test("a load that nobody answered is given up, and none survives a restart", async () => {
+  await look(saved(["One"], 0), web());
+  const { body } = await call("queues/move", toWeb);
+  await answer("jellyfin", { found: [[item("j1", "One")]] }, "queue-find");
+  db.run("UPDATE work SET taken_at = taken_at - 61000");
+  expect((await plugin("jellyfin", "work", {})).body.work).toEqual([]);
+  expect((await call(`queues/move?id=${body.id}`)).body.state).toBe("failed");
+  await call("queues", {});
+  createApp({ port: 0, dataDir: "", webDir: "", secureCookies: false, behindProxy: false, servers: {} }, db);
+  expect(db.query("SELECT count(*) n FROM work").get()).toEqual({ n: 0 });
+});
+
+test("a very long queue shows its real place, and equal names are told apart", async () => {
+  const long = saved(Array.from({ length: 500 }, (_, n) => `Song ${n}`), 499);
+  Object.assign(long.places[0]!, { skipped: 2, total: 502 });
+  await look(long, { places: [web().places[0], { ...web().places[0]!, id: "web2" }] });
+  const { places } = (await call("queues")).body;
+  expect(places.map((p: any) => p.name)).toEqual(["Laptop (1)", "Laptop (2)", "Feishin"]);
+  expect(places[2]).toMatchObject({ index: 501, length: 502, current: { title: "Song 499" } });
 });
 
 test("within one server nothing is looked up, and the old device is paused", async () => {

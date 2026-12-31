@@ -101,7 +101,7 @@ public sealed class PlayRecorder(ISessionManager sessions, Outbox outbox, ILogge
 
     private void OnStopped(object? sender, PlaybackStopEventArgs e) => Handle(e, (key, audio, now) =>
     {
-        if (_active.TryGetValue(key, out var current) && current.Item.Id == Id(audio))
+        if (_active.TryGetValue(key, out var current) && current.Item.Id == Id(audio) && current.IsSameSession(e.PlaySessionId))
         {
             // Some players report 0 when they stop, wherever they were.
             Finish(key, now, Position(e) is > 0 and var position ? position : null);

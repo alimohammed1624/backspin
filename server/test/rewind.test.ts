@@ -29,7 +29,7 @@ test("totals and top lists cover exactly the chosen days, skips apart", () => {
   play("A", "2026-04-01", 5, { hour: 0 });
   play("C", "2026-03-10", 4, { seconds: 10 });
   const r = look("2026-03-01", "2026-03-31");
-  expect(r.totals).toEqual({ listens: 5, playedMs: 5 * 180_000, estimated: 0, skips: 4, artists: 2, tracks: 2 });
+  expect(r.totals).toEqual({ listens: 5, playedMs: 5 * 180_000, estimated: 0, untimed: 0, skips: 4, artists: 2, tracks: 2 });
   expect(r.top.artists.map((a) => [a.name, a.listens])).toEqual([["A", 3], ["B", 2]]);
   expect(r.top.albums[0]).toEqual({ name: "A album", by: "A", listens: 3, playedMs: 540_000 });
   expect(r.days).toBe(31);
@@ -93,12 +93,31 @@ test("an obsession is one track many times within a week", () => {
   expect(obsessions).toEqual([{ name: "A song", by: "A", listens: 8, from: "2026-03-01", to: "2026-03-07" }]);
 });
 
-test("eras join months in a row and need at least two artists", () => {
+test("eras join months in a row, and only those", () => {
   for (const month of ["01", "02", "03"]) play("A", `2026-${month}-05`, 20);
   for (const month of ["05", "06"]) play("B", `2026-${month}-05`, 30);
   play("A", "2026-06-20", 5);
   const { eras } = look("2026-01-01", "2026-12-31");
   expect(eras!.map((e) => [e.name, e.from, e.to, e.listens])).toEqual([["A", "2026-01-05", "2026-03-05", 60], ["B", "2026-05-05", "2026-06-05", 60]]);
+  // A month that belonged to nobody ends an era.
+  db = openDatabase(":memory:");
+  for (const month of ["01", "03"]) play("A", `2025-${month}-05`, 50);
+  play("A", "2025-02-05", 2);
+  expect(look("2025-01-01", "2025-12-31").eras!.map((e) => [e.from, e.to, e.share])).toEqual([["2025-01-05", "2025-01-05", 1], ["2025-03-05", "2025-03-05", 1]]);
+});
+
+test("days hold where clocks change at midnight, and new music needs 30 calendar days", () => {
+  // Newfoundland set its clocks back at 00:01 on 1 November 2009.
+  play("A", "2009-10-31", 1, { hour: 12 });
+  play("A", "2009-11-01", 1, { hour: 2.51 });
+  play("A", "2009-11-01", 1, { hour: 12 });
+  const zone = "America/St_Johns";
+  const days = ["2009-10-31", "2009-11-01"].map((day) => look(day, day, zone));
+  expect(days.reduce((sum, r) => sum + r.totals.listens, 0)).toBe(3);
+  for (const r of days) expect(r.record.grooves[0]!.hours.reduce((a, b) => a + b)).toBe(r.totals.listens);
+  play("Old", "2026-03-10", 1);
+  play("New", "2026-04-09", 1);
+  expect(look("2026-04-09", "2026-04-09", "Europe/Berlin").discoveries?.artists).toBe(1);
 });
 
 test("the record gets wider grooves for longer periods, and counts every listen once", () => {

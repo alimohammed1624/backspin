@@ -52,6 +52,28 @@ export function RecordChart({ rewind }: { rewind: Rewind }) {
     const [x2, y2] = at(radius(n), hour + 1 - gap);
     return `M${x1.toFixed(2)} ${y1.toFixed(2)}A${radius(n).toFixed(2)} ${radius(n).toFixed(2)} 0 0 1 ${x2.toFixed(2)} ${y2.toFixed(2)}`;
   };
+  const hours = Array.from({ length: 24 }, (_, h) => record.grooves.reduce((sum, g) => sum + g.hours[h]!, 0));
+  const busiest = hours.indexOf(Math.max(...hours));
+  const show = (groove: number, hour: number) => {
+    const rect = box.current!.querySelector("svg")!.getBoundingClientRect();
+    const [x, y] = at(radius(groove), hour + 0.5).map((v) => (v / SIZE) * rect.width) as [number, number];
+    setHover({ groove, hour, x: Math.min(Math.max(x, 90), rect.width - 90), y });
+  };
+  const last = record.grooves.length - 1;
+  /** Up and down change the groove, left and right the hour. */
+  const onKey = (event: KeyboardEvent) => {
+    const { groove, hour } = hover ?? { groove: 0, hour: busiest };
+    const moves: Record<string, [number, number]> = {
+      ArrowUp: [Math.max(0, groove - 1), hour], ArrowDown: [Math.min(last, groove + 1), hour],
+      ArrowLeft: [groove, (hour + 23) % 24], ArrowRight: [groove, (hour + 1) % 24], Home: [0, hour], End: [last, hour],
+    };
+    if (event.key === "Escape") setHover(null);
+    const next = moves[event.key];
+    if (!next) return;
+    event.preventDefault();
+    if (hover) show(...next);
+    else show(groove, hour);
+  };
   const point = (event: PointerEvent) => {
     const rect = box.current!.querySelector("svg")!.getBoundingClientRect();
     const [x, y] = [event.clientX - rect.left, event.clientY - rect.top];
@@ -62,15 +84,14 @@ export function RecordChart({ rewind }: { rewind: Rewind }) {
     setHover({ groove, hour, x: Math.min(Math.max(x, 90), rect.width - 90), y });
   };
 
-  const hours = Array.from({ length: 24 }, (_, h) => record.grooves.reduce((sum, g) => sum + g.hours[h]!, 0));
-  const busiest = hours.indexOf(Math.max(...hours));
   const listens = hover ? record.grooves[hover.groove]!.hours[hover.hour]! : 0;
   return (
     <div>
       <div class="record" ref={box}>
         <svg
-          viewBox={`0 0 ${SIZE} ${SIZE}`} role="img" onPointerMove={point} onPointerDown={point} onPointerLeave={() => setHover(null)}
-          aria-label={`Listening by hour of the day, one groove per ${record.unit}. Busiest around ${clock(busiest)}. The table below has the numbers.`}
+          viewBox={`0 0 ${SIZE} ${SIZE}`} role="img" onPointerMove={point} onPointerDown={point} onPointerLeave={(e: PointerEvent) => e.pointerType === "mouse" && setHover(null)}
+          tabIndex={0} onKeyDown={onKey} onBlur={() => setHover(null)}
+          aria-label={`Listening by hour of the day, one groove per ${record.unit}. Busiest around ${clock(busiest)}. Use the arrow keys to go through it. The tables below have the totals.`}
         >
           <g class="disc" ref={disc}>
             <circle cx={MIDDLE} cy={MIDDLE} r={OUTER + 7} fill="var(--vinyl)" />
@@ -90,7 +111,7 @@ export function RecordChart({ rewind }: { rewind: Rewind }) {
           <text x={2} y={MIDDLE + 4}>18</text>
         </svg>
         {hover && (
-          <div class="tip" style={{ left: `${hover.x}px`, top: `${hover.y}px` }}>
+          <div class="tip" role="status" style={{ left: `${hover.x}px`, top: `${hover.y}px` }}>
             <strong>{listens ? count(listens, "listen", "listens") : "Nothing"}</strong>
             {grooveName(record, hover.groove, to)}, {clock(hover.hour)} to {clock((hover.hour + 1) % 24)}
           </div>

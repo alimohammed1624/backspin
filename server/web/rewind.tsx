@@ -142,7 +142,7 @@ function Stories({ rewind }: { rewind: Rewind }) {
   );
 }
 
-function SavePlaylist({ me, rewind }: { me: Me; rewind: Rewind }) {
+function SavePlaylist({ me, rewind, changing }: { me: Me; rewind: Rewind; changing: boolean }) {
   const { from, to } = rewind;
   const suggested = `Rewind ${showRange(from, to)}`;
   const [name, setName] = useState(suggested);
@@ -162,7 +162,8 @@ function SavePlaylist({ me, rewind }: { me: Me; rewind: Rewind }) {
   const busy = playlist !== null && (playlist.state === "looking" || playlist.state === "saving");
   const save = async (event: Event) => {
     event.preventDefault();
-    if (busy) return;
+    // While other dates load, this would still save the ones before.
+    if (busy || changing) return;
     const mine = ++turn.current;
     setError("");
     try {
@@ -194,7 +195,7 @@ function SavePlaylist({ me, rewind }: { me: Me; rewind: Rewind }) {
           </div>
         )}
         <label>Playlist name<input value={name} maxLength={100} required onInput={(e) => setName(e.currentTarget.value)} /></label>
-        <button class="main" aria-disabled={busy}>{busy ? "Saving…" : `Save to ${serverName[server]}`}</button>
+        <button class="main" aria-disabled={busy || changing}>{busy ? "Saving…" : `Save to ${serverName[server]}`}</button>
       </form>
       <div role="status">
         {playlist?.state === "done" && (
@@ -220,7 +221,9 @@ function Opening({ rewind }: { rewind: Rewind }) {
   return (
     <div>
       <p class="says">
-        You played {count(totals.tracks, "track", "different tracks")} by {count(totals.artists, "artist", "artists")}, for {showLength(totals.playedMs)}.
+        You played {count(totals.tracks, "track", "different tracks")}
+        {totals.artists > 0 && ` by ${count(totals.artists, "artist", "artists")}`}
+        {totals.playedMs > 0 && `, for ${showLength(totals.playedMs)}`}.
       </p>
       <p>{showRange(rewind.from, rewind.to)}</p>
       {previous && percent !== undefined && (
@@ -228,6 +231,7 @@ function Opening({ rewind }: { rewind: Rewind }) {
       )}
       {totals.skips > 0 && <p class="soft">{count(totals.skips, "skip", "skips")} left out.</p>}
       {totals.estimated > 0 && <p class="soft">The time is partly estimated: {count(totals.estimated, "listen", "listens")} came without a length.</p>}
+      {totals.untimed > 0 && <p class="soft">{count(totals.untimed, "listen has", "listens have")} no known length, so the time leaves {totals.untimed === 1 ? "it" : "them"} out.</p>}
       {knownSince && knownSince > rewind.from && <p class="soft">Your known history begins on {showDay(knownSince)}.</p>}
     </div>
   );
@@ -262,7 +266,7 @@ export function RewindView({ me, onSignedOut, onSettings }: { me: Me; onSignedOu
   // Also when new plays have arrived, without dimming the page.
   const seen = useRef(me);
   useEffect(() => {
-    if (seen.current.history.listens !== me.history.listens || seen.current.viewer !== me.viewer) void load(false);
+    if (JSON.stringify(seen.current) !== JSON.stringify(me)) void load(false);
     seen.current = me;
   }, [me]);
   useEffect(() => () => void turn.current++, []);
@@ -285,13 +289,14 @@ export function RewindView({ me, onSignedOut, onSettings }: { me: Me; onSignedOu
         {rewind && rewind.totals.listens === 0 && (
           <div class="narrow">
             <p class="says">No listens in {showRange(rewind.from, rewind.to)}.</p>
+            {rewind.totals.skips > 0 && <p>Only {count(rewind.totals.skips, "skip", "skips")}, which are not counted.</p>}
             {rewind.knownSince && <p>Your known history begins on {showDay(rewind.knownSince)}.</p>}
           </div>
         )}
         {rewind && rewind.totals.listens > 0 && (
           <>
             <div class="opening">
-              <RecordChart rewind={rewind} />
+              <RecordChart key={`${rewind.from}/${rewind.to}`} rewind={rewind} />
               <Opening rewind={rewind} />
             </div>
             <div class="lists">
@@ -300,7 +305,7 @@ export function RewindView({ me, onSignedOut, onSettings }: { me: Me; onSignedOu
               <RankedList title="Albums" items={rewind.top.albums} />
             </div>
             <Stories rewind={rewind} />
-            <div class="stories"><SavePlaylist me={me} rewind={rewind} /></div>
+            <div class="stories"><SavePlaylist me={me} rewind={rewind} changing={loading} /></div>
           </>
         )}
       </div>

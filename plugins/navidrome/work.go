@@ -38,10 +38,10 @@ type doneJob struct {
 	Result any    `json:"result,omitempty"`
 }
 
-func doWork(deadline time.Time) error {
+func doWork(limit deadline) error {
 	done := []doneJob{}
 	for {
-		wait := max(0, int(time.Until(deadline).Seconds()))
+		wait := int(limit.left().Seconds())
 		var answer struct {
 			Work []job `json:"work"`
 		}
@@ -59,7 +59,7 @@ func doWork(deadline time.Time) error {
 				done = append(done, doneJob{ID: j.ID, Result: result})
 			}
 		}
-		if len(done) == 0 && !time.Now().Before(deadline) {
+		if len(done) == 0 && wait == 0 {
 			return nil
 		}
 	}
@@ -85,8 +85,12 @@ func perform(j job) (any, error) {
 	case "queue-read":
 		return readQueue(username)
 	case "queue-load":
+		before, err := savedQueue(username)
+		if err != nil {
+			return nil, err
+		}
 		query := url.Values{"id": j.Songs, "currentIndex": {strconv.Itoa(j.Index)}, "position": {strconv.FormatInt(j.PositionMs, 10)}}
-		return map[string]any{}, subsonic("savePlayQueueByIndex", username, query, nil)
+		return map[string]any{"before": before.ids()}, subsonic("savePlayQueueByIndex", username, query, nil)
 	}
 	return nil, fmt.Errorf("this plugin is too old for %q", j.Kind)
 }
@@ -146,7 +150,7 @@ func savePlaylist(username string, j job) (string, error) {
 	if j.PlaylistID != "" {
 		err := subsonic("createPlaylist", username, url.Values{"playlistId": {j.PlaylistID}, "songId": j.Songs}, &answer)
 		if err == nil {
-			return j.PlaylistID, subsonic("updatePlaylist", username, url.Values{"playlistId": {j.PlaylistID}, "name": {j.Name}}, nil)
+			return j.PlaylistID, subsonic("updatePlaylist", username, url.Values{"playlistId": {j.PlaylistID}, "name": {j.Name}, "public": {"false"}}, nil)
 		}
 	}
 	if err := subsonic("createPlaylist", username, url.Values{"name": {j.Name}, "songId": j.Songs}, &answer); err != nil {
@@ -158,32 +162,59 @@ func savePlaylist(username string, j job) (string, error) {
 	return answer.Playlist.ID, subsonic("updatePlaylist", username, url.Values{"playlistId": {answer.Playlist.ID}, "public": {"false"}}, nil)
 }
 
-// readQueue returns the one queue Navidrome keeps per user, which its apps save and restore.
-func readQueue(username string) (any, error) {
+type playQueue struct {
+	Entry     []song    `json:"entry"`
+	Index     int       `json:"currentIndex"`
+	Position  int64     `json:"position"`
+	Changed   time.Time `json:"changed"`
+	ChangedBy string    `json:"changedBy"`
+}
+
+// savedQueue returns the one queue Navidrome keeps per user, which its apps save and restore.
+func savedQueue(username string) (playQueue, error) {
 	var answer struct {
-		Queue struct {
-			Entry     []song    `json:"entry"`
-			Index     int       `json:"currentIndex"`
-			Position  int64     `json:"position"`
-			Changed   time.Time `json:"changed"`
-			ChangedBy string    `json:"changedBy"`
-		} `json:"playQueueByIndex"`
+		Queue playQueue `json:"playQueueByIndex"`
 	}
-	if err := subsonic("getPlayQueueByIndex", username, nil, &answer); err != nil {
+	err := subsonic("getPlayQueueByIndex", username, nil, &answer)
+	return answer.Queue, err
+}
+
+// ids is what it takes to put this queue back, however long it is.
+func (q playQueue) ids() map[string]any {
+	songs := []string{}
+	for _, s := range q.Entry {
+		songs = append(songs, s.ID)
+	}
+	return map[string]any{"songs": songs, "index": q.Index, "positionMs": q.Position}
+}
+
+func readQueue(username string) (any, error) {
+	q, err := savedQueue(username)
+	if err != nil {
 		return nil, err
 	}
-	q := answer.Queue
+	first, last := window(len(q.Entry), q.Index)
 	items := []item{}
-	for _, s := range q.Entry {
+	for _, s := range q.Entry[first:last] {
 		items = append(items, s.item())
 	}
 	name := "Navidrome's saved queue"
 	if q.ChangedBy != "" && q.ChangedBy != "backspin" {
 		name = q.ChangedBy + ", through Navidrome"
 	}
-	place := map[string]any{"id": "saved", "name": name, "receives": true, "items": items, "index": q.Index, "positionMs": q.Position}
+	place := map[string]any{
+		"id": "saved", "name": name, "receives": true, "items": items,
+		"index": q.Index - first, "positionMs": q.Position, "skipped": first, "total": len(q.Entry),
+	}
 	if len(items) > 0 {
 		place["changedAt"] = q.Changed.UnixMilli()
 	}
 	return map[string]any{"places": []any{place}}, nil
+}
+
+// window picks the part of a very long queue that can move: a little before the current track, and what follows.
+func window(length, index int) (int, int) {
+	const most, before = 500, 50
+	first := max(0, min(index-before, length-most))
+	return first, min(length, first+most)
 }

@@ -26,6 +26,10 @@ export interface PlaylistState {
   missing: { title: string; artist: string }[];
 }
 
+/** Remembered by item: an item stays, while its track may merge with another one meanwhile. */
+const tracksOf = (db: Database, items: number[]) =>
+  items.map((id) => db.query<{ track_id: number }, [number]>("SELECT track_id FROM items WHERE id = ?").get(id)!.track_id);
+
 const byId = (db: Database, id: number) => db.query<Row, [number]>("SELECT * FROM playlists WHERE id = ?").get(id);
 const accountOf = (db: Database, row: Row) => db.query<Account, [number]>("SELECT * FROM accounts WHERE id = ?").get(row.account_id)!;
 
@@ -43,12 +47,12 @@ export function playlistState(db: Database, personId: number, id: number): Playl
 /** The most played tracks of a period, or null if nothing was played. Asks the plugin to find them first. */
 export function savePlaylist(db: Database, workbench: Workbench, account: Account, period: Period, name: string): PlaylistState | null {
   const tracks = db
-    .query<{ track_id: number }, [number, number, number, number]>(
-      `SELECT track_id FROM listens WHERE person_id = ? AND counted AND started_at >= ? AND started_at < ?
+    .query<{ item_id: number }, [number, number, number, number]>(
+      `SELECT min(item_id) item_id FROM listens WHERE person_id = ? AND counted AND started_at >= ? AND started_at < ?
        GROUP BY track_id ORDER BY count(*) DESC, sum(played_ms) DESC, min(started_at) LIMIT ?`,
     )
     .all(account.person_id, period.start, period.end, PLAYLIST_LENGTH)
-    .map((t) => t.track_id);
+    .map((t) => t.item_id);
   if (!tracks.length) return null;
   const { id } = db
     .query<{ id: number }, [number, string, string, string, string, number]>(
@@ -57,7 +61,7 @@ export function savePlaylist(db: Database, workbench: Workbench, account: Accoun
        RETURNING id`,
     )
     .all(account.id, period.from, period.to, name, JSON.stringify(tracks), Date.now())[0]!;
-  workbench.add(account, "playlist-find", id, { tracks: wanted(db, tracks, account.server) });
+  workbench.add(account, "playlist-find", id, { tracks: wanted(db, tracksOf(db, tracks), account.server) });
   return show(byId(db, id)!);
 }
 
@@ -73,7 +77,7 @@ export function handlePlaylists(workbench: Workbench) {
     const row = byId(db, id)!;
     if (answer.error) return settle(db, id, { state: "failed", error: answer.error });
     const account = accountOf(db, row);
-    const tracks: number[] = JSON.parse(row.tracks);
+    const tracks = tracksOf(db, JSON.parse(row.tracks));
     const candidates = readCandidates(account.server, answer.result.found, tracks.length);
     // Two tracks may turn out to be one file there.
     const songs = new Set<string>();

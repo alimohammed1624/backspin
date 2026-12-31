@@ -26,7 +26,7 @@ public sealed class Worker(
     private record JobUser(string Id);
 
     private record Job(int Id, string Kind, JobUser User, List<WantedTrack>? Tracks, string? PlaylistId, string? Name, List<string>? Songs,
-        string? Place, int Index, long PositionMs);
+        string? Place, int Index, long PositionMs, bool Interrupt);
 
     private record Work(List<Job>? Jobs)
     {
@@ -102,12 +102,26 @@ public sealed class Worker(
                 case "queue-read":
                     return new Done(job.Id, null, new { places = Devices(user).Select(Describe).ToList() });
                 case "queue-load":
-                    await sessions.SendPlayCommand(string.Empty, DeviceOf(job, user).Id, new PlayRequest
+                    var device = DeviceOf(job, user);
+                    if (IsPlaying(device) && !job.Interrupt)
                     {
-                        ItemIds = job.Songs!.Select(Guid.Parse).ToArray(), StartIndex = job.Index, StartPositionTicks = job.PositionMs * TimeSpan.TicksPerMillisecond,
+                        // It was free when the person looked.
+                        return new Done(job.Id, "playing", null);
+                    }
+
+                    var (before, at, _) = QueueOf(device);
+                    var songs = job.Songs!.Select(Guid.Parse).ToArray();
+                    // Jellyfin's web player loses its place in a queue that holds a track twice. Starting at the current one avoids that.
+                    var skip = songs.Distinct().Count() < songs.Length ? job.Index : 0;
+                    await sessions.SendPlayCommand(string.Empty, device.Id, new PlayRequest
+                    {
+                        ItemIds = songs[skip..], StartIndex = job.Index - skip, StartPositionTicks = job.PositionMs * TimeSpan.TicksPerMillisecond,
                         PlayCommand = PlayCommand.PlayNow, ControllingUserId = user.Id,
                     }, CancellationToken.None).ConfigureAwait(false);
-                    return new Done(job.Id, null, new { });
+                    return new Done(job.Id, null, new
+                    {
+                        before = new { songs = before.Select(a => a.Id.ToString("N")), index = at, positionMs = PositionOf(device) },
+                    });
                 case "queue-pause":
                     await sessions.SendPlaystateCommand(
                         string.Empty, DeviceOf(job, user).Id, new PlaystateRequest { Command = PlaystateCommand.Pause }, CancellationToken.None).ConfigureAwait(false);
@@ -144,26 +158,44 @@ public sealed class Worker(
     private SessionInfo DeviceOf(Job job, Jellyfin.Database.Implementations.Entities.User user) =>
         Devices(user).FirstOrDefault(s => s.Id == job.Place) ?? throw new InvalidOperationException("That device is not connected any more");
 
-    private object Describe(SessionInfo session)
+    private static bool IsPlaying(SessionInfo session) => session.FullNowPlayingItem is not null && session.PlayState is { IsPaused: false };
+
+    private static long PositionOf(SessionInfo session) => (session.PlayState?.PositionTicks ?? 0) / TimeSpan.TicksPerMillisecond;
+
+    /// <summary>The queue, the current place in it, and whether it is the whole queue.</summary>
+    private (List<Audio> Queue, int Index, bool Whole) QueueOf(SessionInfo session)
     {
-        var current = session.FullNowPlayingItem as Audio;
-        // Jellyfin 12.4 updates the queue only when playback stops, so it may be from an earlier session.
-        var queue = session.NowPlayingQueue?.Select(q => library.GetItemById<Audio>(q.Id)).OfType<Audio>().ToList() ?? [];
-        var index = current is null ? -1 : queue.FindIndex(a => a.Id == current.Id);
-        var whole = index >= 0;
-        if (!whole)
+        if (session.FullNowPlayingItem is not Audio current)
         {
-            queue = current is null ? [] : [current];
-            index = 0;
+            return ([], 0, true);
         }
 
+        // Jellyfin 12.4 updates the queue only when playback stops, so it may be from an earlier session.
+        var entries = (session.NowPlayingQueue ?? [])
+            .Select(entry => (entry.PlaylistItemId, Audio: library.GetItemById<Audio>(entry.Id)))
+            .Where(entry => entry.Audio is not null).ToList();
+        // A track can be in there twice, so its entry decides and not the track.
+        var index = entries.FindIndex(entry => entry.Audio!.Id == current.Id && entry.PlaylistItemId == session.PlaylistItemId);
+        if (index < 0)
+        {
+            index = entries.Count(entry => entry.Audio!.Id == current.Id) == 1 ? entries.FindIndex(entry => entry.Audio!.Id == current.Id) : -1;
+        }
+
+        return index < 0 ? ([current], 0, false) : (entries.Select(entry => entry.Audio!).ToList(), index, true);
+    }
+
+    private object Describe(SessionInfo session)
+    {
+        var (queue, index, whole) = QueueOf(session);
+        // Of a very long queue only a part can move: a little before the current track, and what follows.
+        var first = Math.Max(0, Math.Min(index - 50, queue.Count - 500));
         return new
         {
             id = session.Id, name = $"{session.DeviceName}, {session.Client}", receives = session.SupportsMediaControl,
-            playing = current is not null && session.PlayState is { IsPaused: false }, whole,
+            playing = IsPlaying(session), whole,
             changedAt = new DateTimeOffset(DateTime.SpecifyKind(session.LastActivityDate, DateTimeKind.Utc)).ToUnixTimeMilliseconds(),
-            index, positionMs = (session.PlayState?.PositionTicks ?? 0) / TimeSpan.TicksPerMillisecond,
-            items = queue.Select(PlayRecorder.Describe).ToList(),
+            index = index - first, positionMs = PositionOf(session), skipped = first, total = queue.Count,
+            items = queue.Skip(first).Take(500).Select(PlayRecorder.Describe).ToList(),
         };
     }
 
@@ -172,7 +204,7 @@ public sealed class Worker(
         var songs = job.Songs!.Select(Guid.Parse).ToList();
         if (Guid.TryParse(job.PlaylistId, out var existing) && playlists.GetPlaylists(userId).Any(p => p.Id == existing && p.OwnerUserId == userId))
         {
-            await playlists.UpdatePlaylist(new PlaylistUpdateRequest { Id = existing, UserId = userId, Name = job.Name, Ids = songs }).ConfigureAwait(false);
+            await playlists.UpdatePlaylist(new PlaylistUpdateRequest { Id = existing, UserId = userId, Name = job.Name, Ids = songs, Public = false }).ConfigureAwait(false);
             return job.PlaylistId;
         }
 

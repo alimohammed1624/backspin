@@ -85,13 +85,30 @@ await eventually(async () => {
 }, 90);
 step("a measured play leaves the pause out");
 
+// A player that reports every 2.6 seconds must not lose a part of each step.
+const left = songs.find((s) => s.title === "What's Left?");
+await sam.report(left.id, "playing", 0);
+const began = Date.now();
+for (let n = 1; n <= 6; n++) {
+  await Bun.sleep(began + n * 2600 - Date.now());
+  await sam.report(left.id, "playing", Date.now() - began);
+}
+await sam.report(left.id, "stopped", Date.now() - began);
+const reallyPlayed = Date.now() - began;
+await eventually(async () => {
+  const play = (await sam.listens()).find((l) => l.title === "What's Left?" && l.feeds.includes("navidrome-live"));
+  assert.ok(Math.abs(play.playedMs - reallyPlayed) <= 1200, `measured ${play.playedMs} ms of ${reallyPlayed}`);
+}, 90);
+step("frequent reports add up to the time that passed");
+const known = (await sam.listens()).length;
+
 await $`docker stop -t 2 ${values.name}-backspin-1`.quiet();
 await sam.report(tide.id, "playing", 0);
 await Bun.sleep(2000);
 await sam.report(tide.id, "stopped", 2000);
 await sam.scrobble(tide.id, now() - 40 * day);
 await $`docker start ${values.name}-backspin-1`.quiet();
-await eventually(async () => assert.equal((await sam.listens()).length, 4));
+await eventually(async () => assert.equal((await sam.listens()).length, known + 2));
 step("plays made while backspin was down arrive afterwards, and so do old offline ones");
 
 // Older players announce a track and scrobble it, and never say where they are.

@@ -68,6 +68,19 @@ test("tracks never played on the other server are matched there by description",
   expect(save.songs).toEqual(["j-1"]);
 });
 
+test("a tag corrected while tracks are looked up does not strand the playlist", async () => {
+  const me = await sam();
+  await plugin("navidrome", "plays", { plays: [{ ...play(9, "Tow"), item: item("n-Two-b", "Tow") }] });
+  const asked = await call("playlist", { ...june, server: "navidrome" }, me);
+  const [find] = (await plugin("navidrome", "work", {})).body.work;
+  // Now it turns out to be Two after all.
+  await plugin("navidrome", "plays", { plays: [{ ...play(10, "Two"), item: item("n-Two-b", "Two") }] });
+  const found = find.tracks.map((t: any) => [item(t.id, t.title === "Tow" ? "Two" : t.title)]);
+  const [save] = (await plugin("navidrome", "work", { done: [{ id: find.id, result: { found } }] })).body.work;
+  expect(save.songs).toContain("n-One");
+  expect((await call(`playlist?id=${asked.body.id}`, undefined, me)).body.state).toBe("saving");
+});
+
 test("problems reach the person who asked", async () => {
   const me = await sam();
   expect((await call("playlist", { ...june, server: "navidrome" })).status).toBe(401);

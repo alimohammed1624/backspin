@@ -49,6 +49,7 @@ public record Play
 public class Listening(ItemInfo item, IReadOnlyList<UserRef> users, string? client, string? device, long startedAt, long position, string? playSessionId)
 {
     private const long Minute = 60_000;
+    private const long ReportDelay = 1500;
 
     private readonly long _startedAt = startedAt;
     private long _last = startedAt;
@@ -60,10 +61,14 @@ public class Listening(ItemInfo item, IReadOnlyList<UserRef> users, string? clie
 
     public long PlayedMs { get; private set; }
 
+    /// <summary>False for a late message about an earlier play of the same track.</summary>
+    public bool IsSameSession(string? session) =>
+        string.IsNullOrEmpty(session) || string.IsNullOrEmpty(playSessionId) || session == playSessionId;
+
     /// <summary>True when a new start for the same track begins another play instead of repeating this one's start.</summary>
     public bool IsRestart(long position, string? session) =>
         (PlayedMs > 0 && position < _position)
-        || (!string.IsNullOrEmpty(session) && !string.IsNullOrEmpty(playSessionId) && session != playSessionId);
+        || !IsSameSession(session);
 
     // The same play keeps its IDs, so one saved before a crash is recognised if it was finished after all.
     private readonly List<string> _ids = users.Select(_ => Guid.NewGuid().ToString("N")).ToList();
@@ -88,8 +93,8 @@ public class Listening(ItemInfo item, IReadOnlyList<UserRef> users, string? clie
                 return;
             }
 
-            // Less progress than time means it stalled. More, or going back, means a seek.
-            if (position - _position is long moved and >= 0 && moved < elapsed)
+            // The position is what counts. Only if it moved further than time allows, or back, was it a seek.
+            if (position - _position is long moved and >= 0 && moved < elapsed + ReportDelay)
             {
                 elapsed = moved;
             }

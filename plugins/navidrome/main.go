@@ -41,14 +41,24 @@ func (*plugin) OnInit() error {
 // Navidrome stops a callback after 30 seconds, so each run ends well before that.
 const runBudget = 18 * time.Second
 
+// A deadline in Unix milliseconds. Inside a plugin only the time of day can be
+// relied on: the steady clock that time.Until uses does not move while waiting.
+type deadline int64
+
+func after(d time.Duration) deadline { return deadline(time.Now().Add(d).UnixMilli()) }
+
+func (d deadline) left() time.Duration {
+	return max(0, time.Duration(int64(d)-time.Now().UnixMilli())*time.Millisecond)
+}
+
 func (*plugin) OnCallback(r scheduler.SchedulerCallbackRequest) error {
 	if r.ScheduleID == workSchedule {
-		if err := doWork(time.Now().Add(runBudget)); err != nil {
+		if err := doWork(after(runBudget)); err != nil {
 			warn("could not ask for work: %v", err)
 		}
 		return nil
 	}
-	deadline := time.Now().Add(runBudget)
+	limit := after(runBudget)
 	keys, err := syncUsers()
 	if err != nil {
 		warn("could not send users: %v", err)
@@ -60,7 +70,7 @@ func (*plugin) OnCallback(r scheduler.SchedulerCallbackRequest) error {
 		return nil
 	}
 	for name, key := range keys {
-		if err := syncHistory(name, key, deadline); err != nil {
+		if err := syncHistory(name, key, limit); err != nil {
 			warn("could not send scrobble history: %v", err)
 			return nil
 		}

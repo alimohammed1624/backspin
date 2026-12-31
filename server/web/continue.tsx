@@ -50,14 +50,17 @@ export function ContinueView({ onSignedOut }: { onSignedOut: (error: Error) => v
     };
   }, []);
 
-  const follow = async (start: Promise<MoveState>, to: ShownPlace, undone: boolean) => {
+  /** True if nothing happened because the target has started playing. */
+  const follow = async (start: Promise<MoveState>, to: ShownPlace, undone: boolean): Promise<boolean> => {
     let move = await start;
     while (open.current && (move.state === "looking" || move.state === "sending")) {
       await pause(400);
       move = await api<MoveState>(`queues/move?id=${move.id}`);
     }
+    if (move.playing) return true;
     if (move.state === "failed") throw new Error(move.error ?? "That did not work");
     if (open.current) setResult({ move, to, undone });
+    return false;
   };
   const run = async (key: string, work: () => Promise<void>) => {
     if (moving) return;
@@ -76,10 +79,13 @@ export function ContinueView({ onSignedOut }: { onSignedOut: (error: Error) => v
   const move = (from: ShownPlace, to: ShownPlace) =>
     run(`${keyOf(from)}>${keyOf(to)}`, async () => {
       const ends = { from: { server: from.server, id: from.id }, to: { server: to.server, id: to.id } };
-      if (to.playing && !confirm(`${to.name} is playing. Replace what it plays?`)) return;
-      await follow(api<MoveState>("queues/move", { ...ends, interrupt: to.playing }), to, false);
+      const ask = () => confirm(`${to.name} is playing. Replace what it plays?`);
+      if (to.playing && !ask()) return;
+      const send = (interrupt: boolean) => follow(api<MoveState>("queues/move", { ...ends, interrupt }), to, false);
+      // It may have started since this page last looked.
+      if ((await send(to.playing)) && open.current && ask()) await send(true);
     });
-  const undo = ({ move, to }: NonNullable<typeof result>) => run("undo", () => follow(api<MoveState>("queues/undo", { id: move.id }), to, true));
+  const undo = ({ move, to }: NonNullable<typeof result>) => run("undo", async () => void (await follow(api<MoveState>("queues/undo", { id: move.id }), to, true)));
 
   const sources = (found?.places ?? []).filter((p) => p.current).sort((a, b) => Number(b.playing) - Number(a.playing) || (b.changedAt ?? 0) - (a.changedAt ?? 0));
   const targets = (found?.places ?? []).filter((p) => p.receives);
@@ -95,6 +101,7 @@ export function ContinueView({ onSignedOut }: { onSignedOut: (error: Error) => v
           <p>
             <b>{result.undone ? `${result.to.name} has its earlier queue back.` : `Moved to ${result.to.name}.`}</b>{" "}
             {result.move.startsWith && `The track you were on is not there, so it starts with “${result.move.startsWith}”. `}
+            {result.move.stillPlaying && "The old device could not be paused. "}
             {result.to.server === "navidrome" && "Open your Navidrome app and restore the saved queue. "}
             {result.move.canUndo && <button onClick={() => undo(result)}>Put the old queue back</button>}
           </p>

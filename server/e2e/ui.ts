@@ -68,6 +68,12 @@ try {
   assert.match((await page.locator(".tip").textContent())!, /12:00 to 13:00/);
   await page.mouse.move(5, 5);
   await page.locator(".tip").waitFor({ state: "detached" });
+  await disc.focus();
+  await page.keyboard.press("ArrowRight");
+  const first = await page.locator(".tip").textContent();
+  await page.keyboard.press("ArrowRight");
+  assert.notEqual(await page.locator(".tip").textContent(), first);
+  await page.keyboard.press("Escape");
   await page.getByText("How to read this, and the numbers").focus();
   await page.keyboard.press("Enter");
   await page.getByRole("region", { name: "Listens by time" }).waitFor();

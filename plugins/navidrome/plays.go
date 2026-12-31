@@ -149,6 +149,9 @@ type session struct {
 // lateBy is how long after a track should have ended the next sign of life may come.
 const lateBy = 60_000
 
+// roundingMs is how far two times in whole seconds can be off together, with some delay.
+const roundingMs = 1500
+
 // advance adds the time that passed since the last report, if it was playing.
 // A negative position means the player did not say where it was.
 func (s *session) advance(now, position int64, rate float64) {
@@ -165,8 +168,9 @@ func (s *session) advance(now, position int64, rate float64) {
 			// The player went away at some point nobody knows, so only what it reported counts.
 			return
 		}
-		// Less progress than time means it stalled. More, or going back, means a seek.
-		if moved := int64(float64(position-s.Position) / rate); position >= 0 && moved >= 0 && moved < elapsed {
+		// The position is exact and the time is in whole seconds, so the position
+		// counts. Only if it moved further than time allows, or back, was it a seek.
+		if moved := int64(float64(position-s.Position) / rate); position >= 0 && moved >= 0 && moved < elapsed+roundingMs {
 			elapsed = moved
 		}
 		s.PlayedMs += min(elapsed, remaining)
@@ -391,7 +395,7 @@ func applyReopens(userKey string, h *history) ([]string, error) {
 	return notes, nil
 }
 
-func syncHistory(name, userKey string, deadline time.Time) error {
+func syncHistory(name, userKey string, limit deadline) error {
 	at := historyPrefix + userKey
 	var h history
 	if _, err := load(at, &h); err != nil {
@@ -426,7 +430,7 @@ func syncHistory(name, userKey string, deadline time.Time) error {
 
 	songs := map[string]item{}
 	from := h.From
-	for options := (&host.ScrobbleOptions{FromTimestamp: &from, MaxItems: batchSize}); options != nil && time.Now().Before(deadline); {
+	for options := (&host.ScrobbleOptions{FromTimestamp: &from, MaxItems: batchSize}); options != nil && limit.left() > 0; {
 		refs, next, err := host.ScrobbleRetrieverGetScrobbles(name, *options)
 		if err != nil {
 			return err

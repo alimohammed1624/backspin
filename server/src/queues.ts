@@ -21,8 +21,11 @@ interface Place {
   index: number;
   positionMs: number;
   items: ItemInput[];
+  /** Tracks before `items` in a queue too long to move whole, and how many there are in all. */
+  skipped: number;
+  total: number;
 }
-export interface ShownPlace extends Omit<Place, "items"> {
+export interface ShownPlace extends Omit<Place, "items" | "skipped" | "total"> {
   server: ServerKind;
   length: number;
   current: { title: string; artist: string } | null;
@@ -37,6 +40,10 @@ export interface MoveState {
   id: string;
   state: "looking" | "sending" | "done" | "failed";
   error: string | null;
+  /** The target started playing in the meantime. Nothing was changed. */
+  playing: boolean;
+  /** The old device could not be paused. */
+  stillPlaying: boolean;
   missing: { title: string; artist: string }[];
   /** The track it started with instead, when the current one is missing there. */
   startsWith: string | null;
@@ -53,8 +60,11 @@ interface Move extends MoveState {
   fromPlace: Place | null;
   to: Account;
   toPlace: string;
-  /** What was there before. */
+  interrupt: boolean;
+  /** What was there before, as the plugin found it when it replaced it. */
   before: Queue | null;
+  /** The move this one takes back. */
+  undoes: Move | null;
   at: number;
 }
 
@@ -75,7 +85,14 @@ function readPlace(server: ServerKind, value: any): Place {
     id: value.id, name: String(value.name ?? "").slice(0, 100) || "Unnamed device", playing: value.playing === true, receives: value.receives === true,
     whole: value.whole !== false, changedAt: number(value.changedAt) || null,
     index: Math.min(number(value.index), Math.max(0, items.length - 1)), positionMs: number(value.positionMs), items,
+    skipped: number(value.skipped), total: Math.max(items.length, number(value.total)),
   };
+}
+
+function readBefore(value: any): Queue | null {
+  const songs = Array.isArray(value?.songs) ? value.songs.filter((s: unknown) => typeof s === "string") : [];
+  const [index, positionMs] = [Number(value?.index), Number(value?.positionMs)];
+  return songs.length && index >= 0 && index < songs.length ? { songs, index, positionMs: Math.max(0, positionMs || 0) } : null;
 }
 
 /** Carries queues between devices and servers. Kept in memory: a queue from before a restart is no use. */
@@ -89,7 +106,12 @@ export class Queues {
     workbench.on("queue-read", (_, accountId, answer) => this.onRead(accountId, answer));
     workbench.on("queue-find", (_, number, answer) => this.onFound(number, answer));
     workbench.on("queue-load", (_, number, answer) => this.onLoaded(number, answer));
-    workbench.on("queue-pause", () => {});
+    workbench.on("queue-pause", (_, number, answer) => {
+      const move = this.byNumber(number);
+      if (move && answer.error) move.stillPlaying = true;
+    });
+    // Nobody remembers what these were for. Loading a queue now would come out of nowhere.
+    db.run("DELETE FROM work WHERE kind LIKE 'queue-%'");
   }
 
   private account(id: number) {
@@ -104,7 +126,7 @@ export class Queues {
       const old = this.seen.get(account.id);
       if (problem) this.seen.set(account.id, { at: now, asked: 0, places: [], error: problem });
       else {
-        this.seen.set(account.id, { at: old?.at ?? 0, asked: now, places: old?.places ?? [], error: null });
+        this.seen.set(account.id, { at: old?.at ?? 0, asked: now, places: [], error: null });
         this.workbench.add(account, "queue-read", account.id, {});
       }
     }
@@ -115,6 +137,10 @@ export class Queues {
     if (!account) return;
     const list = answer.result.places;
     const places = Array.isArray(list) ? list.map((p) => readPlace(account.server, p)) : [];
+    // Two browsers on one computer have the same name.
+    for (const [name, same] of Map.groupBy(places, (p) => p.name)) {
+      if (same.length > 1) same.sort((a, b) => (a.id < b.id ? -1 : 1)).forEach((p, n) => (p.name = `${name} (${n + 1})`));
+    }
     this.seen.set(accountId, { at: Date.now(), asked: 0, places, error: answer.error });
   }
 
@@ -124,9 +150,9 @@ export class Queues {
       const seen = this.seen.get(id);
       if (!seen || seen.asked) result.waiting.push(server);
       if (seen?.error) result.problems.push({ server, error: seen.error });
-      for (const { items, ...place } of seen?.places ?? []) {
+      for (const { items, skipped, total, ...place } of seen?.places ?? []) {
         const current = items[place.index];
-        result.places.push({ ...place, server, length: items.length, current: current ? { title: current.title, artist: current.artist } : null });
+        result.places.push({ ...place, server, index: place.index + skipped, length: total, current: current ? { title: current.title, artist: current.artist } : null });
       }
     }
     return result;
@@ -144,7 +170,7 @@ export class Queues {
     if (!source.items.length) throw new NotNow("There is no queue on that device");
     if (!target.receives) throw new NotNow("That device cannot receive a queue");
     if (target.playing && !interrupt) throw new NotNow("That device is playing something", true);
-    const move = this.newMove(to, target, from, source);
+    const move = this.newMove(to, target.id, interrupt, from, source);
     if (from.server === to.server) {
       this.send(move, { songs: source.items.map((i) => i.id), index: source.index, positionMs: source.positionMs });
     } else {
@@ -157,14 +183,13 @@ export class Queues {
     return this.showMove(move);
   }
 
-  private newMove(to: Account, target: Place, from: Account | null, source: Place | null): Move {
+  private newMove(to: Account, toPlace: string, interrupt: boolean, from: Account | null, source: Place | null): Move {
     const now = Date.now();
     for (const [id, m] of this.moves) if (m.at < now - KEEP_MS) this.moves.delete(id);
     for (const [n, id] of this.numbers) if (!this.moves.has(id)) this.numbers.delete(n);
-    const before = target.items.length ? { songs: target.items.map((i) => i.id), index: target.index, positionMs: target.positionMs } : null;
     const move: Move = {
-      id: crypto.randomUUID(), state: "looking", error: null, missing: [], startsWith: null, canUndo: false,
-      personId: to.person_id, from, fromPlace: source, to, toPlace: target.id, before, at: now,
+      id: crypto.randomUUID(), state: "looking", error: null, playing: false, stillPlaying: false, missing: [], startsWith: null, canUndo: false,
+      personId: to.person_id, from, fromPlace: source, to, toPlace, interrupt, before: null, undoes: null, at: now,
     };
     this.moves.set(move.id, move);
     this.numbers.set(++this.nextNumber, move.id);
@@ -179,7 +204,7 @@ export class Queues {
 
   private send(move: Move, queue: Queue) {
     move.state = "sending";
-    this.workbench.add(move.to, "queue-load", this.numberOf(move), { place: move.toPlace, ...queue });
+    this.workbench.add(move.to, "queue-load", this.numberOf(move), { place: move.toPlace, interrupt: move.interrupt, ...queue });
   }
 
   private onFound(number: number, answer: Answer) {
@@ -207,9 +232,14 @@ export class Queues {
   private onLoaded(number: number, answer: Answer) {
     const move = this.byNumber(number);
     if (!move) return;
+    if (answer.error === "playing") {
+      move.playing = true;
+      return this.fail(move, "That device has started playing something");
+    }
     if (answer.error) return this.fail(move, answer.error);
     move.state = "done";
-    move.canUndo = move.before !== null;
+    move.before = readBefore(answer.result.before);
+    move.canUndo = move.before !== null && !move.undoes;
     // The music has moved, so the old device should not go on as well.
     if (move.from?.server === "jellyfin" && move.fromPlace?.playing) {
       this.workbench.add(move.from, "queue-pause", number, { place: move.fromPlace.id });
@@ -219,10 +249,12 @@ export class Queues {
   private fail(move: Move, error: string) {
     move.state = "failed";
     move.error = error;
+    // It can be tried again.
+    if (move.undoes) move.undoes.canUndo = true;
   }
 
-  private showMove({ id, state, error, missing, startsWith, canUndo }: Move): MoveState {
-    return { id, state, error, missing, startsWith, canUndo };
+  private showMove({ id, state, error, playing, stillPlaying, missing, startsWith, canUndo }: Move): MoveState {
+    return { id, state, error, playing, stillPlaying, missing, startsWith, canUndo };
   }
 
   moveState(personId: number, id: string): MoveState | null {
@@ -235,8 +267,9 @@ export class Queues {
     const move = this.moves.get(id);
     if (!move || move.personId !== personId || !move.canUndo) throw new NotNow("There is nothing to put back");
     move.canUndo = false;
-    const target: Place = { id: move.toPlace, name: "", playing: false, receives: true, whole: true, changedAt: null, index: 0, positionMs: 0, items: [] };
-    const back = this.newMove(move.to, target, null, null);
+    // The person sees that it plays, and asked for exactly this.
+    const back = this.newMove(move.to, move.toPlace, true, null, null);
+    back.undoes = move;
     this.send(back, move.before!);
     return this.showMove(back);
   }
