@@ -1,7 +1,8 @@
 #!/usr/bin/env bun
 // Starts or removes a private Navidrome, Jellyfin and backspin with generated music.
-//   bun dev/stack.ts up   [--name backspin-dev] [--port 14680]
+//   bun dev/stack.ts up   [--name backspin-dev] [--port 14680] [--plugins]
 //   bun dev/stack.ts down [--name backspin-dev]
+// --plugins also builds and installs the real plugins, for dev/plugins.ts.
 // Ports used: backspin on --port, Navidrome on +1, Jellyfin on +2.
 import { $ } from "bun";
 import { existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
@@ -10,7 +11,7 @@ import { parseArgs } from "node:util";
 
 const { values, positionals } = parseArgs({
   args: Bun.argv.slice(2), allowPositionals: true,
-  options: { name: { type: "string", default: "backspin-dev" }, port: { type: "string", default: "14680" } },
+  options: { name: { type: "string", default: "backspin-dev" }, port: { type: "string", default: "14680" }, plugins: { type: "boolean", default: false } },
 });
 const name = values.name!;
 const port = Number(values.port);
@@ -76,6 +77,18 @@ async function send(url: string, body?: unknown, headers: Record<string, string>
   return text ? JSON.parse(text) : null;
 }
 
+async function installNavidromePlugin() {
+  const run = (...args: string[]) => $`docker exec ${name}-navidrome-1 ${args}`.quiet();
+  const config = JSON.stringify({ url: "http://backspin:4680", token: "dev-navidrome-token-0000000000" });
+  await run("mkdir", "-p", "/data/plugins");
+  await $`docker cp -q ${join(import.meta.dir, "../plugins/navidrome/dist/backspin.ndp")} ${name}-navidrome-1:/data/plugins/`.quiet();
+  await run("/app/navidrome", "plugin", "rescan");
+  await run("/app/navidrome", "plugin", "edit", "backspin", "--all-users", "--config", config);
+  await run("/app/navidrome", "plugin", "enable", "backspin");
+  await $`docker restart -t 3 ${name}-navidrome-1`.quiet();
+  await until("Navidrome", async () => (await fetch(`${navidrome}/ping`)).ok);
+}
+
 async function setUpNavidrome() {
   await until("Navidrome", async () => (await fetch(`${navidrome}/ping`)).ok);
   const [admin, ...others] = users;
@@ -88,6 +101,7 @@ async function setUpNavidrome() {
     await send(`${navidrome}/api/user`, { userName, name: userName, password, isAdmin: false }, auth);
   }
   await until("Navidrome's scan", async () => (await send(`${navidrome}/api/song`, undefined, auth, "GET")).length >= tracks.length);
+  if (values.plugins) await installNavidromePlugin();
 }
 
 async function setUpJellyfin() {
@@ -139,7 +153,7 @@ async function setUpJellyfin() {
 
 switch (positionals[0]) {
   case "up": {
-    await generateMusic();
+    await Promise.all([generateMusic(), values.plugins && $`${join(import.meta.dir, "../plugins/navidrome/build.sh")}`.quiet()]);
     await $`${compose} up -d --build --quiet-pull`.env(env).quiet();
     await Promise.all([
       setUpNavidrome(), setUpJellyfin(),

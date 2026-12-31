@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"net/url"
 	"strings"
 
 	"github.com/navidrome/navidrome/plugins/pdk/go/host"
@@ -72,51 +73,43 @@ func owns(name string, witnesses []witness) (bool, error) {
 	return false, nil
 }
 
+// errNoHistory means there is nothing yet to recognise this user by. Going by the
+// name could hand one person's key to the next owner of that name.
+var errNoHistory = errors.New("this user has no scrobbles yet")
+
 // resolveUser returns the key of whoever has this username right now.
 func resolveUser(name string) (string, error) {
-	if name == "" {
-		return "", errors.New("no username")
+	current, err := currentWitnesses(name)
+	if err != nil {
+		return "", err
+	}
+	if len(current) == 0 {
+		return "", errNoHistory
 	}
 	stored, err := host.KVStoreList(userPrefix)
 	if err != nil {
 		return "", err
 	}
-	users := map[string]knownUser{}
-	for _, k := range stored {
-		var u knownUser
-		if found, err := load(k, &u); err != nil {
-			return "", err
-		} else if found {
-			users[strings.TrimPrefix(k, userPrefix)] = u
-		}
-	}
-
-	// The key that last had this name is by far the likeliest, so it goes first.
-	order := make([]string, 0, len(users))
-	for key, u := range users {
-		if strings.EqualFold(u.Name, name) {
-			order = append([]string{key}, order...)
-		} else {
-			order = append(order, key)
-		}
-	}
 	match := ""
-	for _, key := range order {
-		u := users[key]
-		if len(u.Witnesses) == 0 {
-			// Nothing to check yet: this user had not scrobbled when last seen.
-			if strings.EqualFold(u.Name, name) && match == "" {
-				match = key
+	var known knownUser
+	for _, likely := range []bool{true, false} {
+		for _, k := range stored {
+			var u knownUser
+			found, err := load(k, &u)
+			if err != nil {
+				return "", err
 			}
-			continue
-		}
-		ok, err := owns(name, u.Witnesses)
-		if err != nil {
-			return "", err
-		}
-		if ok {
-			match = key
-			break
+			// Whoever last had this name is checked first. That is almost always enough.
+			if !found || match != "" || strings.EqualFold(u.Name, name) != likely {
+				continue
+			}
+			ok, err := owns(name, u.Witnesses)
+			if err != nil {
+				return "", err
+			}
+			if ok {
+				match, known = strings.TrimPrefix(k, userPrefix), u
+			}
 		}
 	}
 	if match == "" {
@@ -124,23 +117,9 @@ func resolveUser(name string) (string, error) {
 			return "", err
 		}
 	}
-
-	witnesses, err := currentWitnesses(name)
-	if err != nil {
-		return "", err
-	}
-	next := knownUser{Name: name, Witnesses: witnesses}
-	if !sameUser(users[match], next) {
+	if next := (knownUser{Name: name, Witnesses: current}); !sameUser(known, next) {
 		if err := save(userPrefix+match, next); err != nil {
 			return "", err
-		}
-	}
-	for key, u := range users {
-		if key != match && strings.EqualFold(u.Name, name) {
-			u.Name = ""
-			if err := save(userPrefix+key, u); err != nil {
-				return "", err
-			}
 		}
 	}
 	return match, nil
@@ -158,25 +137,89 @@ func sameUser(a, b knownUser) bool {
 	return true
 }
 
-// syncUsers tells backspin which name each key has now. It returns name to key.
+// Signing in to backspin leaves a secret in the comment of a bookmark, which only
+// that user can see. Reporting it with the user's key proves whose key it is.
+const markerPrefix = "backspin:"
+
+// findMarkers returns each secret in this user's bookmarks with the song it is on.
+func findMarkers(name string) (map[string]string, error) {
+	var bookmarks struct {
+		Bookmarks struct {
+			Bookmark []struct {
+				Comment string `json:"comment"`
+				Entry   struct {
+					ID string `json:"id"`
+				} `json:"entry"`
+			} `json:"bookmark"`
+		} `json:"bookmarks"`
+	}
+	if err := subsonic("getBookmarks", name, nil, &bookmarks); err != nil {
+		return nil, err
+	}
+	found := map[string]string{}
+	for _, b := range bookmarks.Bookmarks.Bookmark {
+		if marker, ok := strings.CutPrefix(b.Comment, markerPrefix); ok {
+			found[marker] = b.Entry.ID
+		}
+	}
+	return found, nil
+}
+
+// syncUsers tells backspin who each key belongs to now. It returns name to key.
 func syncUsers() (map[string]string, error) {
 	users, err := host.UsersGetUsers()
 	if err != nil {
 		return nil, err
 	}
 	type entry struct {
-		Key  string `json:"key"`
-		Name string `json:"name"`
+		Key     string   `json:"key"`
+		Name    string   `json:"name"`
+		Markers []string `json:"markers"`
 	}
+	type place struct{ user, song string }
 	keys := map[string]string{}
+	places := map[string]place{}
 	list := []entry{}
 	for _, u := range users {
-		key, err := resolveUser(u.UserName)
+		// Read the markers first. If the name changes hands right after, the key no longer fits them.
+		markers, err := findMarkers(u.UserName)
 		if err != nil {
 			return nil, err
 		}
+		key, err := resolveUser(u.UserName)
+		if errors.Is(err, errNoHistory) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		again, err := findMarkers(u.UserName)
+		if err != nil {
+			return nil, err
+		}
+		e := entry{Key: key, Name: u.UserName, Markers: []string{}}
+		for marker, song := range markers {
+			// Seen both before and after: the same user had this name all along.
+			if again[marker] == song {
+				e.Markers = append(e.Markers, marker)
+				places[marker] = place{u.UserName, song}
+			}
+		}
 		keys[u.UserName] = key
-		list = append(list, entry{key, u.UserName})
+		list = append(list, e)
 	}
-	return keys, post("users", map[string]any{"users": list}, nil)
+	var answer struct {
+		Done []string `json:"done"`
+	}
+	if err := post("users", map[string]any{"users": list}, &answer); err != nil {
+		return nil, err
+	}
+	for _, marker := range answer.Done {
+		if p, ok := places[marker]; ok {
+			if err := subsonic("deleteBookmark", p.user, url.Values{"id": {p.song}}, nil); err != nil {
+				warn("could not remove a sign-in bookmark: %v", err)
+			}
+		}
+	}
+	return keys, nil
 }

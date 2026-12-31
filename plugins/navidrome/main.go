@@ -60,12 +60,15 @@ func (*plugin) OnCallback(scheduler.SchedulerCallbackRequest) error {
 }
 
 func (*plugin) IsAuthorized(scrobbler.IsAuthorizedRequest) (bool, error) { return true, nil }
-func (*plugin) NowPlaying(scrobbler.NowPlayingRequest) error              { return nil }
+func (*plugin) NowPlaying(scrobbler.NowPlayingRequest) error             { return nil }
 
 // Scrobble only notes where history changed. The next sync reads it from
 // Navidrome's own records, which also hold scrobbles made while backspin was down.
 func (*plugin) Scrobble(r scrobbler.ScrobbleRequest) error {
 	key, err := resolveUser(r.Username)
+	if errors.Is(err, errNoHistory) {
+		return nil
+	}
 	if err != nil {
 		return scrobbler.ScrobblerErrorRetryLater
 	}
@@ -82,7 +85,9 @@ func (*plugin) PlaybackReport(r scrobbler.PlaybackReportRequest) error {
 	return nil
 }
 
-func warn(format string, args ...any) { pdk.Log(pdk.LogWarn, "backspin: "+fmt.Sprintf(format, args...)) }
+func warn(format string, args ...any) {
+	pdk.Log(pdk.LogWarn, "backspin: "+fmt.Sprintf(format, args...))
+}
 
 func load(key string, into any) (bool, error) {
 	data, found, err := host.KVStoreGet(key)

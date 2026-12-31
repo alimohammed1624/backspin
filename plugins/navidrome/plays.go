@@ -63,34 +63,54 @@ type song struct {
 	ISRC               []string `json:"isrc"`
 }
 
-var errNoSong = errors.New("song not found")
+var errNotFound = errors.New("not found")
 
-func lookUp(username, id string) (item, error) {
-	query := url.Values{"u": {username}, "id": {id}}
-	raw, err := host.SubsonicAPICall("getSong?" + query.Encode())
+// subsonic makes a request as this user and decodes the answer into result, if given.
+func subsonic(method, username string, params url.Values, result any) error {
+	query := url.Values{"u": {username}}
+	for k, v := range params {
+		query[k] = v
+	}
+	raw, err := host.SubsonicAPICall(method + "?" + query.Encode())
 	if err != nil {
-		return item{}, err
+		return err
 	}
 	var answer struct {
-		Response struct {
-			Status string `json:"status"`
-			Song   *song  `json:"song"`
-			Error  struct {
-				Code    int    `json:"code"`
-				Message string `json:"message"`
-			} `json:"error"`
-		} `json:"subsonic-response"`
+		Response json.RawMessage `json:"subsonic-response"`
 	}
 	if err := json.Unmarshal([]byte(raw), &answer); err != nil {
+		return err
+	}
+	var status struct {
+		Status string `json:"status"`
+		Error  struct {
+			Code    int    `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(answer.Response, &status); err != nil {
+		return err
+	}
+	if status.Error.Code == 70 {
+		return errNotFound
+	}
+	if status.Status != "ok" {
+		return fmt.Errorf("%s failed: %s", method, status.Error.Message)
+	}
+	if result == nil {
+		return nil
+	}
+	return json.Unmarshal(answer.Response, result)
+}
+
+func lookUp(username, id string) (item, error) {
+	var answer struct {
+		Song song `json:"song"`
+	}
+	if err := subsonic("getSong", username, url.Values{"id": {id}}, &answer); err != nil {
 		return item{}, err
 	}
-	s := answer.Response.Song
-	if s == nil {
-		if answer.Response.Error.Code == 70 {
-			return item{}, errNoSong
-		}
-		return item{}, fmt.Errorf("getSong failed: %s", answer.Response.Error.Message)
-	}
+	s := answer.Song
 	result := item{
 		ID: s.ID, Title: s.Title, Artist: s.Artist, AlbumArtist: s.DisplayAlbumArtist, Album: s.Album,
 		DurationMs: s.Duration * 1000, MBID: s.MusicBrainzID,
@@ -143,6 +163,10 @@ func (s *session) advance(now, position int64, rate float64) {
 
 func trackSession(r scrobbler.PlaybackReportRequest) error {
 	userKey, err := resolveUser(r.Username)
+	if errors.Is(err, errNoHistory) {
+		// The first scrobble still arrives through Navidrome's own history.
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -334,7 +358,7 @@ func syncHistory(name, userKey string, deadline time.Time) error {
 			}
 			details, known := songs[r.MediaFileID]
 			if !known {
-				if details, err = lookUp(name, r.MediaFileID); err != nil && !errors.Is(err, errNoSong) {
+				if details, err = lookUp(name, r.MediaFileID); err != nil && !errors.Is(err, errNotFound) {
 					return err
 				}
 				songs[r.MediaFileID] = details
