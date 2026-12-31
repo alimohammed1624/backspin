@@ -80,8 +80,7 @@ func perform(j job) (any, error) {
 		}
 		return map[string]any{"found": found}, nil
 	case "playlist-save":
-		id, err := savePlaylist(username, j)
-		return map[string]any{"playlistId": id}, err
+		return savePlaylist(username, j)
 	case "queue-read":
 		return readQueue(username)
 	case "queue-load":
@@ -140,26 +139,42 @@ func find(username string, t wantedTrack) ([]item, error) {
 	return items, nil
 }
 
-func savePlaylist(username string, j job) (string, error) {
-	var answer struct {
-		Playlist struct {
-			ID string `json:"id"`
-		} `json:"playlist"`
+// savePlaylist returns the playlist's ID and the songs that really are in it.
+// Navidrome still describes songs whose file is gone, but leaves them out.
+func savePlaylist(username string, j job) (any, error) {
+	type playlist struct {
+		ID    string `json:"id"`
+		Entry []song `json:"entry"`
 	}
-	// Replaces the songs of a playlist that is still there.
+	var answer struct {
+		Playlist playlist `json:"playlist"`
+	}
+	err := errNotFound
 	if j.PlaylistID != "" {
-		err := subsonic("createPlaylist", username, url.Values{"playlistId": {j.PlaylistID}, "songId": j.Songs}, &answer)
-		if err == nil {
-			return j.PlaylistID, subsonic("updatePlaylist", username, url.Values{"playlistId": {j.PlaylistID}, "name": {j.Name}, "public": {"false"}}, nil)
+		// Replaces the songs of a playlist that is still there.
+		err = subsonic("createPlaylist", username, url.Values{"playlistId": {j.PlaylistID}, "songId": j.Songs}, &answer)
+	}
+	if err != nil {
+		answer.Playlist = playlist{}
+		if err := subsonic("createPlaylist", username, url.Values{"name": {j.Name}, "songId": j.Songs}, &answer); err != nil {
+			return nil, err
 		}
 	}
-	if err := subsonic("createPlaylist", username, url.Values{"name": {j.Name}, "songId": j.Songs}, &answer); err != nil {
-		return "", err
+	id := answer.Playlist.ID
+	if id == "" {
+		return nil, errors.New("no playlist came back")
 	}
-	if answer.Playlist.ID == "" {
-		return "", errors.New("no playlist came back")
+	if err := subsonic("updatePlaylist", username, url.Values{"playlistId": {id}, "name": {j.Name}, "public": {"false"}}, nil); err != nil {
+		return nil, err
 	}
-	return answer.Playlist.ID, subsonic("updatePlaylist", username, url.Values{"playlistId": {answer.Playlist.ID}, "public": {"false"}}, nil)
+	if err := subsonic("getPlaylist", username, url.Values{"id": {id}}, &answer); err != nil {
+		return nil, err
+	}
+	songs := []string{}
+	for _, s := range answer.Playlist.Entry {
+		songs = append(songs, s.ID)
+	}
+	return map[string]any{"playlistId": id, "songs": songs}, nil
 }
 
 type playQueue struct {

@@ -57,8 +57,9 @@ If your music is poorly tagged, turn on **Report Real Path** for the player name
 Open backspin and sign in with your Navidrome or Jellyfin login. If you use both,
 connect the other one on the same page. Each person does this for themselves.
 
-Signing in with Navidrome leaves a bookmark on one song for up to a minute. The
-plugin uses it to recognise you, then removes it.
+Signing in with Navidrome leaves a bookmark on one song. The plugin uses it to
+recognise you and then removes it. That takes about a minute, once you have played
+a song to the end in Navidrome.
 
 ## 5. Bring in the past
 
@@ -66,13 +67,14 @@ plugin uses it to recognise you, then removes it.
   It can take up to 30 days to arrive.
 - **Jellyfin Playback Reporting:** upload `playback_reporting.db` from Jellyfin's
   data folder. That plugin deletes plays after three months unless you change
-  its setting, so do that first.
+  its setting, so do that first. Choose the timezone Jellyfin runs in. In Docker
+  that is UTC, unless you set `TZ`. If the hours look wrong afterwards, import the
+  file again with another timezone.
 
 ## If plays do not appear
 
-- **No plays from Navidrome:** a play needs to count as a scrobble once before the
-  plugin can recognise you. Then wait a minute.
-- **"Waiting for the Navidrome plugin":** check that the plugin is enabled and may
-  see your user. If you set it up again, sign out and back in.
+- **"Waiting for the Navidrome plugin to recognise you":** play one song to the end
+  in Navidrome and wait a minute. If that does not help, check that the plugin is
+  enabled and may see your user. If you set it up again, sign out and back in.
 - **Anything else:** both servers' logs say when backspin cannot be reached or
   refuses the token. Plays are kept until it works.

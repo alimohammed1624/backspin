@@ -7,6 +7,8 @@ import type { Account } from "./people.ts";
 export interface ImportReport {
   added: number;
   known: number;
+  /** Already here, but at another time, because the file was imported with another timezone before. */
+  moved: number;
   /** Rows left out on purpose, by reason. */
   skipped: Record<string, number>;
   unreadable: number;
@@ -28,16 +30,14 @@ const WEAKEST_DESCRIPTION = 0;
 
 const text = (value: unknown) => (typeof value === "string" ? value.trim().slice(0, 1000) || null : null);
 const inRange = (time: number) => time >= EARLIEST && time <= Date.now() + DAY_MS;
-const newReport = (): ImportReport => ({ added: 0, known: 0, skipped: {}, unreadable: 0, adjustedTimes: 0, maybeIncomplete: false });
+const newReport = (): ImportReport => ({ added: 0, known: 0, moved: 0, skipped: {}, unreadable: 0, adjustedTimes: 0, maybeIncomplete: false });
 const skip = (report: ImportReport, reason: string) => void (report.skipped[reason] = (report.skipped[reason] ?? 0) + 1);
 
 function save(db: Database, source: string, owner: { personId: number; accountId: number | null }, plays: PlayInput[], report: ImportReport) {
-  const added = db
-    .transaction(() => storePlays(db, source, plays.map((play) => ({ owner, play }))))
-    .immediate()
-    .filter(Boolean).length;
-  report.added = added;
-  report.known = plays.length - added;
+  const stored = db
+    .transaction(() => storePlays(db, source, plays.map((play) => ({ owner, play })), { correctTimes: true }))
+    .immediate();
+  for (const s of stored) report[s]++;
   return report;
 }
 

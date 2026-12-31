@@ -193,14 +193,14 @@ function App() {
             <span>
               {serverName[a.server]}: {a.username ?? "unknown name"}
               {a.waiting && (
-                <p class="soft">Waiting for the {serverName[a.server]} plugin. This can take a minute. If its plugin was set up again, sign out and back in.</p>
+                <p class="soft">Waiting for the {serverName[a.server]} plugin to recognise you. It needs one song that you played to the end there, and then about a minute. If the plugin was set up again, sign out and back in.</p>
               )}
             </span>
             {!a.current && <button onClick={() => disconnect(a.server)}>Disconnect {serverName[a.server]}</button>}
           </div>
         ))}
       </section>
-      <Imports jellyfin={connected.has("jellyfin")} onDone={() => act(() => api<Me>("me"))} />
+      <Imports jellyfin={setup.servers.includes("jellyfin") ? connected.has("jellyfin") : null} onDone={() => act(() => api<Me>("me"))} />
       {available.length > 0 && <Login key={available.join()} setup={setup} servers={available} link onDone={newPage} onSignedOut={(e) => { newPage(null); setError(e.message); }} />}
       </div>}
     </>

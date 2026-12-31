@@ -55,6 +55,10 @@ test("the most played tracks are found, saved in order, and updated the next tim
   const [refind] = (await plugin("navidrome", "work", {})).body.work;
   const [resave] = (await plugin("navidrome", "work", { done: [{ id: refind.id, result: { found: [[item("n-One", "One")], [], []] } }] })).body.work;
   expect(resave).toMatchObject({ playlistId: "pl", name: "June again", songs: ["n-One"] });
+  // The server found out only now that the file is gone.
+  await plugin("navidrome", "work", { done: [{ id: resave.id, result: { playlistId: "pl", songs: [] } }] });
+  const { body } = await call(`playlist?id=${again.body.id}`, undefined, me);
+  expect([body.saved, body.missing.map((t: any) => t.title)]).toEqual([0, ["Two", "Three", "One"]]);
 });
 
 test("tracks never played on the other server are matched there by description", async () => {
@@ -92,7 +96,7 @@ test("problems reach the person who asked", async () => {
   await plugin("navidrome", "work", { done: [{ id: find.id, error: "It broke" }] });
   expect((await call(`playlist?id=${body.id}`, undefined, me)).body).toMatchObject({ state: "failed", error: "It broke" });
   await plugin("navidrome", "users", { users: [] });
-  expect((await call("playlist", { ...june, server: "navidrome" }, me)).body.error).toContain("does not know you yet");
+  expect((await call("playlist", { ...june, server: "navidrome" }, me)).body.error).toContain("has not recognised you yet");
   db.run("UPDATE accounts SET person_id = (SELECT max(id) + 1 FROM persons) WHERE 0");
   expect((await call("playlist?id=999", undefined, me)).status).toBe(404);
 });

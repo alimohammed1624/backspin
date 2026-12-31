@@ -15,6 +15,8 @@ export interface Answer {
   /** Set when it could not be done, in words for the person who asked. */
   error: string | null;
   result: Record<string, unknown>;
+  /** What was asked for. */
+  asked: Record<string, unknown>;
 }
 interface Row {
   id: number;
@@ -31,7 +33,7 @@ const RETAKE_MS = 60_000;
 const EXPIRES_MS = 10 * 60_000;
 /** Loading a queue twice would restart the music, so it is given up instead of handed out again. */
 const ONCE = new Set(["queue-load", "queue-pause"]);
-const NO_PLUGIN = { navidrome: "The Navidrome plugin does not know you yet. Sign in to Navidrome here again, then wait a minute", jellyfin: "" };
+const NO_PLUGIN = { navidrome: "The Navidrome plugin has not recognised you yet. It needs one song that you played to the end there, and then about a minute", jellyfin: "" };
 export const NO_ANSWER = "The plugin did not answer. Check that it is running";
 
 export class Workbench {
@@ -70,7 +72,7 @@ export class Workbench {
       this.db.query("DELETE FROM work WHERE id = ?").run(row.id);
       const handle = this.handlers.get(row.kind);
       try {
-        handle?.(this.db, row.subject, answer);
+        handle?.(this.db, row.subject, { ...answer, asked: JSON.parse(row.payload) });
       } catch (error) {
         if (!(error instanceof Invalid)) throw error;
         handle?.(this.db, row.subject, { ...answer, error: `The plugin sent something unexpected: ${error.message}`, result: {} });
@@ -88,7 +90,7 @@ export class Workbench {
     this.db.transaction(() => {
       for (const row of old) {
         this.db.query("DELETE FROM work WHERE id = ?").run(row.id);
-        this.handlers.get(row.kind)?.(this.db, row.subject, { id: row.id, error: NO_ANSWER, result: {} });
+        this.handlers.get(row.kind)?.(this.db, row.subject, { id: row.id, error: NO_ANSWER, result: {}, asked: {} });
       }
     })();
   }
@@ -140,6 +142,6 @@ export function readAnswers(body: any): Answer[] {
   return done.map((value) => {
     if (!Number.isInteger(value?.id)) throw new Invalid("Each answer needs the id of its work");
     const error = typeof value.error === "string" && value.error ? value.error.slice(0, 300) : null;
-    return { id: value.id, error, result: typeof value.result === "object" && value.result !== null ? value.result : {} };
+    return { id: value.id, error, result: typeof value.result === "object" && value.result !== null ? value.result : {}, asked: {} };
   });
 }

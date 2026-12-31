@@ -80,22 +80,28 @@ export function handlePlaylists(workbench: Workbench) {
     const tracks = tracksOf(db, JSON.parse(row.tracks));
     const candidates = readCandidates(account.server, answer.result.found, tracks.length);
     // Two tracks may turn out to be one file there.
-    const songs = new Set<string>();
+    const songs = new Map<string, PlaylistState["missing"][number]>();
     const missing: PlaylistState["missing"] = [];
     const wantedTracks = wanted(db, tracks, account.server);
     tracks.forEach((trackId, n) => {
       const song = pick(db, trackId, account.server, candidates[n]!);
-      if (song) songs.add(song);
-      else missing.push({ title: wantedTracks[n]!.title, artist: wantedTracks[n]!.artist });
+      const name = { title: wantedTracks[n]!.title, artist: wantedTracks[n]!.artist };
+      if (song) songs.set(song, name);
+      else missing.push(name);
     });
     if (!songs.size) return settle(db, id, { state: "failed", error: "None of these tracks are on that server", missing: JSON.stringify(missing) });
     settle(db, id, { state: "saving", missing: JSON.stringify(missing), saved: songs.size });
-    workbench.add(account, "playlist-save", id, { playlistId: row.external_id, name: row.name, songs: [...songs] });
+    workbench.add(account, "playlist-save", id, { playlistId: row.external_id, name: row.name, songs: [...songs.keys()], names: [...songs.values()] });
   });
 
   workbench.on("playlist-save", (db, id, answer: Answer) => {
     const external = answer.result.playlistId;
     if (answer.error || typeof external !== "string") return settle(db, id, { state: "failed", error: answer.error ?? "The plugin sent an unexpected answer" });
-    settle(db, id, { state: "done", error: null, external_id: external });
+    // Songs the server left out after all, such as ones whose file is gone.
+    const { songs, names } = answer.asked as { songs: string[]; names: PlaylistState["missing"] };
+    const there = Array.isArray(answer.result.songs) ? new Set(answer.result.songs) : null;
+    const leftOut = there ? names.filter((_, n) => !there.has(songs[n])) : [];
+    const missing = [...JSON.parse(byId(db, id)!.missing), ...leftOut];
+    settle(db, id, { state: "done", error: null, external_id: external, missing: JSON.stringify(missing), saved: songs.length - leftOut.length });
   });
 }
