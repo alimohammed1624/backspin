@@ -37,11 +37,11 @@ assert.equal(items.length, 10);
 const start = Date.UTC(2026, 5, 1, 12);
 const at = (path: string) => start + [...songs].map((s) => s.path).sort().findIndex((p) => path.endsWith(p)) * 600_000;
 const fromNavidrome = songs.map((s) => ({
-  feed: "live", id: `smoke-n-${s.id}`, user: { key: "smoke-sam" }, startedAt: at(s.path), playedMs: s.duration * 1000, client: "smoke",
+  feed: "live", id: `smoke-n-${s.id}`, user: { key: "smoke-sam" }, startedAt: at(s.path), endedAt: at(s.path) + s.duration * 1000, playedMs: s.duration * 1000, client: "smoke",
   item: { id: s.id, title: s.title, artist: s.artist, albumArtist: s.albumArtist, album: s.album, durationMs: s.duration * 1000, path: s.path, mbid: s.mbzRecordingID },
 }));
 const fromJellyfin = items.map((i) => ({
-  feed: "live", id: `smoke-j-${i.Id}`, user: { id: jelly.User.Id, name: "sam" }, startedAt: at(i.Path) + 2000, playedMs: i.RunTimeTicks / 10_000, client: "smoke",
+  feed: "live", id: `smoke-j-${i.Id}`, user: { id: jelly.User.Id, name: "sam" }, startedAt: at(i.Path) + 2000, endedAt: at(i.Path) + 2000 + i.RunTimeTicks / 10_000, playedMs: i.RunTimeTicks / 10_000, client: "smoke",
   item: { id: i.Id, title: i.Name, artist: i.Artists.join("; "), albumArtist: i.AlbumArtist, album: i.Album, durationMs: i.RunTimeTicks / 10_000, path: i.Path, mbid: i.ProviderIds?.MusicBrainzRecording },
 }));
 for (const [server, plays] of [["navidrome", fromNavidrome], ["jellyfin", fromJellyfin]] as const) {
@@ -52,8 +52,8 @@ for (const [server, plays] of [["navidrome", fromNavidrome], ["jellyfin", fromJe
 }
 step("both servers' tracks are accepted");
 
-const { cookie } = await request(`${backspin}/api/login`, { server: "navidrome", username: "sam", password: "sam-demo" });
-const auth = { Cookie: cookie };
+const { cookie, body: { viewer } } = await request(`${backspin}/api/login`, { server: "navidrome", username: "sam", password: "sam-demo" });
+const auth = { Cookie: cookie, "X-Backspin-Viewer": String(viewer) };
 // What the Navidrome plugin does: find the marker that signing in left, report it, then remove it.
 const subsonic = "u=sam&p=sam-demo&v=1.16.1&c=smoke&f=json";
 const bookmarks = (await request(`${navidrome}/rest/getBookmarks?${subsonic}`)).body["subsonic-response"].bookmarks.bookmark ?? [];

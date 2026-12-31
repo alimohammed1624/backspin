@@ -23,6 +23,8 @@ the service leaves work for them to collect.
   to it from the "Connect" form. A plain sign-in never links accounts.
 - An account belongs to one person, and a person has at most one account per
   server. Disconnecting an account gives its plays back their own history.
+- Every change names the account whose page it came from. An old tab cannot act
+  for whoever signed in later.
 - A session belongs to the account that signed in. When accounts are
   disconnected, each session keeps access only to its own account's history.
 - Accounts are keyed by server and user ID, never by username alone.
@@ -53,8 +55,8 @@ means, so each is converted on arrival:
 | Source | Timestamp means | Played time |
 |---|---|---|
 | Navidrome history | Start or stop, not stated | Unknown |
-| Navidrome live | Playback reports with state and position | Measured |
-| Jellyfin live | Start, progress and stop events | Measured, pauses excluded |
+| Navidrome live | Start and end | Measured, pauses excluded |
+| Jellyfin live | Start and end | Measured, pauses excluded |
 | Jellyfin Playback Reporting | About 20 s after start, in server-local time | Wall clock, may include pauses, may be negative |
 | Spotify extended history | End, UTC | `ms_played` |
 
@@ -85,38 +87,46 @@ in it must agree with all the others. Feeds are added one at a time, most precis
 first. Each is paired in time order, making as many pairs as possible and then
 choosing the closest, so a track on repeat pairs up correctly. A time that may be
 the start or the stop fits anywhere within a measured play, pauses included.
-Pairs never cross in time, so two devices playing one track at once may leave a
+Two measured plays are one only if they ran at the same time. Pairs never cross in
+time, so two devices playing one track at once may leave a
 report unpaired. The most precise source supplies the time and
 played duration. The result must not depend on the order in which data arrived.
 
 ## 4. Matching tracks
 
-First match wins:
+Two items are the same track when one of these holds, tried in this order:
 
-1. The same server and item ID seen before.
-2. The same file on both servers, going by the longest shared path ending:
-   - the whole library-relative path, if it has at least three parts and the
-     lengths do not differ;
-   - at least three parts, with equal lengths and artists that do not differ;
-   - at least two parts, with tags and lengths that do not differ.
+1. **Same server and item ID.**
+2. **Same file on both servers**, going by the longest shared path ending of at
+   least three parts. The lengths must be equal, allowing for rounding, and one
+   of these must hold:
+   - title and artist agree;
+   - the tags are missing, wrong or not read yet, but the whole library-relative
+     path or at least four parts agree. Artists that are both known must agree.
 
-   Endings shared by very many files are ignored.
-3. MusicBrainz recording ID.
-4. ISRC.
-5. Same normalised title and artist, with durations within 3 seconds.
-6. For Spotify, which gives no duration: same title, artist and album, or title
-   and artist if only one track fits.
+   Two IDs for one path on one server are the same track only if their tags are
+   equal. Endings shared by very many files are ignored.
+3. **Same MusicBrainz recording ID.**
+4. **Same ISRC.**
+5. **Same tags:** title, main artist and version, with lengths within 3 seconds.
+6. **Same tags without a length**, as in a Spotify export: the same album, or the
+   only track that fits. Spotify names the album artist, so its tracks are also
+   looked up by that.
 
-No step joins tracks that carry different MusicBrainz recording IDs, not even
-through a third track that matches both.
-Steps 5 and 6 need a known artist, and never join live, remix, acoustic or
-similar versions with the original, whether the title or the album says so.
+Rules that hold throughout:
 
-Two IDs for one path on one server are the same track only if their tags are
-equal.
-
-If several tracks fit equally well, none is chosen and the track is counted as
-uncertain. Tracks that match nothing are kept, so they still count.
+- Titles and artists are compared without case, accents, punctuation, guest
+  credits or remaster labels. An unknown artist never matches by tags.
+- **Versions stay apart.** Words such as "live" or "remix" stay part of a title.
+  An album named as live, acoustic, remixed or similar is a version of its own,
+  so two concerts are two recordings.
+- **Performers stay apart.** If two tracks each credit someone the other does
+  not, such as two pianists playing one composer, they are different.
+- **No bridging.** Tracks that contradict each other are never joined through a
+  third one. Tracks with different MusicBrainz recording IDs are never joined.
+- If several tracks fit equally well, none is chosen and the track is counted as
+  uncertain. Tracks that match nothing are kept, so they still count.
+- The result never depends on the order in which data arrived.
 
 A track is described by its newest report, judged by when that description was
 true and not by when it arrived. A corrected tag can therefore regroup earlier

@@ -1,6 +1,6 @@
 import { render } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
-import { api, ApiError, type Me, serverName, type ServerKind, type Setup } from "./api.ts";
+import { api, ApiError, type Me, setViewer, serverName, type ServerKind, type Setup } from "./api.ts";
 import { Login } from "./login.tsx";
 
 const day = (ms: number) => new Date(ms).toLocaleDateString(undefined, { dateStyle: "long" });
@@ -32,7 +32,11 @@ function History({ history }: { history: Me["history"] }) {
 
 function App() {
   const [setup, setSetup] = useState<Setup | null>(null);
-  const [me, setMe] = useState<Me | null>(null);
+  const [me, showMe] = useState<Me | null>(null);
+  const setMe = (next: Me | null) => {
+    setViewer(next);
+    showMe(next);
+  };
   const [error, setError] = useState("");
   const heading = useRef<HTMLHeadingElement>(null);
   const view = me ? me.accounts.map((a) => a.server).join() : "signed out";
@@ -63,6 +67,24 @@ function App() {
   };
   useEffect(() => void load(), []);
 
+  // New plays keep arriving while the page is open.
+  const signedIn = me !== null;
+  useEffect(() => {
+    if (!signedIn) return;
+    const refresh = () => {
+      if (document.visibilityState !== "visible") return;
+      const shown = me.viewer;
+      // Leave the page alone if someone else has signed in. Its next action will say so.
+      api<Me>("me").then((m) => m.viewer === shown && setMe(m), (e) => e instanceof ApiError && e.signedOut && setMe(null));
+    };
+    const timer = setInterval(refresh, 60_000);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [signedIn, me?.viewer]);
+
   const act = async (work: () => Promise<Me | null>) => {
     setError("");
     try {
@@ -71,7 +93,7 @@ function App() {
       if (e instanceof ApiError && e.signedOut) setMe(null);
       setError((e as Error).message);
       // Another browser may have changed the accounts.
-      if (e instanceof ApiError && !e.signedOut) await api<Me>("me").then(setMe, () => {});
+      if (e instanceof ApiError && !e.signedOut) await api<Me>("me").then((m) => m.viewer === me?.viewer && setMe(m), () => {});
     }
   };
 

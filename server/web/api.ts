@@ -7,25 +7,32 @@ export interface Setup {
 }
 
 export interface Me {
+  /** The account this page is for. Sent back with every change. */
+  viewer: number;
   /** `current` signed in here. `waiting` has no plays yet, because its plugin has not named this user. */
   accounts: { server: ServerKind; username: string | null; current: boolean; waiting: boolean }[];
   history: { listens: number; skips: number; first: number | null; last: number | null; estimated: number; uncertain: number };
 }
 
 export class ApiError extends Error {
-  constructor(message: string, readonly signedOut = false) {
+  /** `reached` is false when backspin did not answer at all. */
+  constructor(message: string, readonly signedOut = false, readonly reached = true) {
     super(message);
   }
 }
+
+let viewer = "none";
+/** Remembers whose page this is. */
+export const setViewer = (me: Me | null) => void (viewer = me ? String(me.viewer) : "none");
 
 export async function api<T>(path: string, body?: unknown): Promise<T> {
   let response: Response;
   try {
     response = await fetch(`/api/${path}`, body === undefined ? {} : {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+      method: "POST", headers: { "Content-Type": "application/json", "X-Backspin-Viewer": viewer }, body: JSON.stringify(body),
     });
   } catch {
-    throw new ApiError("backspin cannot be reached");
+    throw new ApiError("backspin cannot be reached", false, false);
   }
   const result = await response.json().catch(() => null);
   if (!response.ok) throw new ApiError(result?.error ?? "Something went wrong", result?.signedOut === true);

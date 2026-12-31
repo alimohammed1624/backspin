@@ -22,6 +22,8 @@ class HttpError extends Error {
   }
 }
 
+const VIEWER_HEADER = "X-Backspin-Viewer";
+
 class SignedOut extends HttpError {
   constructor() {
     super(401, "Your session has ended. Sign in again");
@@ -78,6 +80,26 @@ export function createApp(config: Config, db: Database) {
     return account;
   }
 
+  /**
+   * For requests that change something. The page names the account it is showing,
+   * so an old tab cannot act for whoever signed in after it was opened. Other
+   * sites cannot send this header at all.
+   */
+  function requireViewer(request: Request): Account {
+    const account = requireAccount(request);
+    if (request.headers.get(VIEWER_HEADER) !== String(account.id)) {
+      throw new HttpError(409, "Someone else has signed in since this page was opened. Reload it");
+    }
+    return account;
+  }
+
+  /** Call after waiting for anything: accounts may have been connected or disconnected meanwhile. */
+  function stillViewer(request: Request, before: Account): Account {
+    const now = requireViewer(request);
+    if (now.person_id !== before.person_id) throw new HttpError(409, "Your accounts changed meanwhile. Try again");
+    return now;
+  }
+
   const cookie = (value: string, maxAge: number) =>
     `${COOKIE}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${config.secureCookies ? "; Secure" : ""}`;
 
@@ -89,7 +111,7 @@ export function createApp(config: Config, db: Database) {
   function countAttempt(key: string) {
     const now = Date.now();
     const oldest = now - ATTEMPT_LIMITS.at(-1)!.ms;
-    for (const [k, times] of attempts) if (times.at(-1)! < oldest) attempts.delete(k);
+    for (const [k, times] of attempts) if ((times.at(-1) ?? 0) < oldest) attempts.delete(k);
     const times = (attempts.get(key) ?? []).filter((t) => t > oldest);
     if (ATTEMPT_LIMITS.some(({ count, ms }) => times.filter((t) => t > now - ms).length >= count)) {
       throw new HttpError(429, "Too many attempts. Wait a few minutes and try again");
@@ -99,6 +121,7 @@ export function createApp(config: Config, db: Database) {
 
   /** With `linkTo`, adds the account to that person. Otherwise starts a session for the account. */
   async function completeLogin(request: Request, server: ServerKind, who: Identity, linkTo: Account | null): Promise<Response> {
+    if (linkTo) linkTo = stillViewer(request, linkTo);
     const { account, marker } = db
       .transaction(() => {
         const found = accountForLogin(db, server, server === "jellyfin" ? { ...who, id: plainGuid(who.id) } : who);
@@ -131,6 +154,7 @@ export function createApp(config: Config, db: Database) {
       )
       .get(viewer.person_id)!;
     return {
+      viewer: viewer.id,
       accounts: accountsOf(db, viewer.person_id).map((a) => ({
         server: a.server, username: a.username, current: a.id === viewer.id, waiting: awaitsPlugin(db, a),
       })),
@@ -197,7 +221,7 @@ export function createApp(config: Config, db: Database) {
         return listens(request, url);
       case "POST /api/login":
       case "POST /api/link": {
-        const linkTo = route.endsWith("/link") ? requireAccount(request) : null;
+        const linkTo = route.endsWith("/link") ? requireViewer(request) : null;
         const body = await readJson(request, MAX_FORM_BYTES);
         const server = serverOf(body?.server);
         const { username, password } = body;
@@ -207,7 +231,8 @@ export function createApp(config: Config, db: Database) {
         const key = JSON.stringify([caller, "password"]);
         countAttempt(key);
         const who = await logins.password(server, username.trim(), password);
-        attempts.delete(key);
+        // Forget this attempt only, so signing in to one account gives no fresh tries at another.
+        attempts.get(key)?.pop();
         return completeLogin(request, server, who, linkTo);
       }
       case "POST /api/quick-connect":
@@ -215,16 +240,18 @@ export function createApp(config: Config, db: Database) {
         return json(await logins.startQuickConnect());
       case "POST /api/quick-connect/finish": {
         const body = await readJson(request, MAX_FORM_BYTES);
-        const linkTo = body?.link === true ? requireAccount(request) : null;
+        const linkTo = body?.link === true ? requireViewer(request) : null;
         const who = await logins.finishQuickConnect(String(body?.id));
         return who ? completeLogin(request, "jellyfin", who, linkTo) : json({ waiting: true }, 202);
       }
       case "POST /api/logout":
+        if (request.headers.get(VIEWER_HEADER) === null) throw new HttpError(403, "Sign out from the page itself");
         endSession(request);
         return json({ ok: true }, 200, { "Set-Cookie": cookie("", 0) });
       case "POST /api/unlink": {
-        const viewer = requireAccount(request);
+        const before = requireViewer(request);
         const server = serverOf((await readJson(request, MAX_FORM_BYTES))?.server);
+        const viewer = stillViewer(request, before);
         if (server === viewer.server) throw new HttpError(409, "You are signed in with this account. Sign out instead");
         const done = db.transaction(() => unlinkAccount(db, viewer.person_id, server)).immediate();
         if (!done) throw new HttpError(409, "This account is not connected");

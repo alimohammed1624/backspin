@@ -98,7 +98,8 @@ export function parseItem(value: unknown): ItemInput {
     artist: optionalText(item, "artist") ?? optionalText(item, "albumArtist") ?? "Unknown artist",
     albumArtist: optionalText(item, "albumArtist"),
     album: optionalText(item, "album"),
-    durationMs: duration !== null && duration > 0 ? duration : null,
+    // An impossible length is ignored like any other bad tag: the play itself is still good.
+    durationMs: duration !== null && duration > 0 && duration <= DAY_MS ? duration : null,
     path: exactText(item, "path"),
     // Badly tagged IDs are ignored: the play itself is still good.
     mbid: UUID.test(mbid) ? mbid : null,
@@ -134,24 +135,25 @@ function parsePlay(value: unknown, server: ServerKind, now: number) {
   let range: [number, number];
   let endedAt: number | null = null;
   if (started !== null) {
-    if (ended !== null && ended < started) throw new Invalid("endedAt is before startedAt");
-    if (ended !== null && ended - started > MAX_PLAYED_MS) throw new Invalid("The play lasts longer than a week");
-    if (ended !== null && playedMs !== null && playedMs > ended - started + CLOCK_SLACK_MS) {
+    if (ended === null) throw new Invalid("startedAt needs endedAt");
+    if (ended < started) throw new Invalid("endedAt is before startedAt");
+    if (ended - started > MAX_PLAYED_MS) throw new Invalid("The play lasts longer than a week");
+    if (playedMs !== null && playedMs > ended - started + CLOCK_SLACK_MS) {
       throw new Invalid("playedMs is longer than the time between startedAt and endedAt");
     }
     range = [started, started];
-    endedAt = ended ?? (playedMs === null ? null : started + playedMs);
+    endedAt = ended;
   } else if (reported !== null) {
     // The source does not say whether this is the start or the stop.
     range = [reported - (item.durationMs ?? UNKNOWN_DURATION_MS), reported];
-  } else throw new Invalid("Give startedAt or reportedAt");
+  } else throw new Invalid("Give startedAt and endedAt, or reportedAt");
   if (range[0] < EARLIEST - DAY_MS) throw new Invalid("The play would start before 2000");
 
   const parsed: PlayInput = {
     feed: `${server}-${play.feed}`,
     sourceId: required(exactText(play, "id"), "id"),
     item, startLo: range[0], startHi: range[1], endedAt, playedMs,
-    describedAt: Math.min(time("describedAt") ?? endedAt ?? range[1], now),
+    describedAt: time("describedAt") ?? endedAt ?? range[1],
     client: optionalText(play, "client"), device: optionalText(play, "device"),
   };
   return { user, play: parsed };

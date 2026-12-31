@@ -1,4 +1,4 @@
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { api, ApiError, type Me, serverName, type ServerKind, type Setup } from "./api.ts";
 
 interface Props {
@@ -18,6 +18,9 @@ export function Login({ setup, servers, link = false, onDone, onSignedOut }: Pro
   const [error, setError] = useState("");
   const [quick, setQuick] = useState<{ id: string; code: string } | null>(null);
 
+  const codeBox = useRef<HTMLDivElement>(null);
+  useEffect(() => codeBox.current?.focus(), [quick]);
+
   const fail = (e: unknown) => {
     if (e instanceof ApiError && e.signedOut && onSignedOut) onSignedOut(e);
     else setError((e as Error).message);
@@ -35,6 +38,11 @@ export function Login({ setup, servers, link = false, onDone, onSignedOut }: Pro
         else onDone(result);
       } catch (e) {
         if (stopped) return;
+        // A dropped connection is common while switching apps on a phone. The code is still good.
+        if (e instanceof ApiError && !e.reached) {
+          timer = setTimeout(check, 3000);
+          return;
+        }
         setQuick(null);
         fail(e);
       }
@@ -76,7 +84,7 @@ export function Login({ setup, servers, link = false, onDone, onSignedOut }: Pro
         </div>
       )}
       {quick ? (
-        <div>
+        <div ref={codeBox} tabIndex={-1} role="status">
           <p class="soft">In Jellyfin, open Quick Connect from your user menu and enter:</p>
           <p class="code">{quick.code}</p>
           <button type="button" onClick={() => setQuick(null)}>Use a password instead</button>

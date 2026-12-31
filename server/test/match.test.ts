@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { cluster, type Item } from "../src/match.ts";
-import { alternateKinds, artistKey, normalize, titleKey } from "../src/normalize.ts";
+import { albumVersion, artistKey, normalize, titleKey } from "../src/normalize.ts";
 
 let nextId = 1;
 const item = (over: Partial<Item>): Item => ({
@@ -34,7 +34,8 @@ test("names compare without case, accents or punctuation, in any script", () => 
   expect(artistKey("Band feat. Guest")).toBe("band");
   expect(artistKey("AC/DC")).toBe("ac dc");
   for (const name of ["[Unknown Artist]", "[unknown]", "Unknown", "Various Artists"]) expect(artistKey(name)).toBeNull();
-  for (const album of ["In Concert", "En Vivo", "Orchestral Versions"]) expect(alternateKinds(album)).not.toBe("");
+  for (const album of ["In Concert", "En Vivo", "Orchestral Versions", "Radio Edits"]) expect(albumVersion(album)).not.toBe("");
+  expect([albumVersion("Greatest Hits"), albumVersion(null)]).toEqual(["", null]);
 });
 
 test("the same file matches through different mount points", () => {
@@ -65,7 +66,7 @@ test("equal endings go to the longest shared path, and ties stay apart", () => {
     [item({ ...intro, artist: "A", path: "A/Greatest Hits/01 Intro.flac" }),
      item({ ...intro, artist: "B", path: "B/Greatest Hits/01 Intro.flac" }),
      item({ ...intro, artist: "Unknown artist", source: "jellyfin", path: "/m/C/Greatest Hits/01 Intro.flac" })],
-    [[0], [1], [2]], [2],
+    [[0], [1], [2]],
   );
 });
 
@@ -135,14 +136,14 @@ test("no chain of matches can connect two recording IDs", () => {
 
 test("one path used by several artists on a server stays apart", () => {
   const same = { path: "Disc/01.flac", title: "Intro" };
-  expectGroups([item({ ...same, artist: "Ada" }), item({ ...same, artist: "Bea" }), item({ ...same, artist: "Unknown artist" })], [[0], [1], [2]], [0, 1, 2]);
+  expectGroups([item({ ...same, artist: "Ada" }), item({ ...same, artist: "Bea" }), item({ ...same, artist: "Unknown artist" })], [[0], [1], [2]]);
   expectGroups([100_000, 103_000, 106_000].map((duration_ms) => item({ ...same, duration_ms })), [[0], [1], [2]], [0, 1, 2]);
 });
 
 test("full paths on both servers match by their shared ending", () => {
   expectGroups(
-    [item({ path: "/music/Band/Album/1.mp3", title: "One" }), item({ source: "jellyfin", path: "/media/tunes/Band/Album/1.mp3", title: "Track 1" }),
-     item({ source: "jellyfin", path: "/media/tunes/Other/Album/1.mp3", title: "Track 1", artist: "Other" })],
+    [item({ path: "/music/Band/Album/1.mp3", title: "One" }), item({ source: "jellyfin", path: "/media/music/Band/Album/1.mp3", title: "Track 1" }),
+     item({ source: "jellyfin", path: "/media/music/Other/Album/1.mp3", title: "Track 1", artist: "Other" })],
     [[0, 1], [2]],
   );
   expectGroups(
@@ -158,11 +159,59 @@ test("a short path and a title alone are not enough", () => {
 });
 
 test("thousands of files named alike stay quick", () => {
-  const items = Array.from({ length: 30_000 }, (_, n) =>
-    item({ source: n % 2 ? "jellyfin" : "navidrome", title: `T${n >> 1}`, artist: `A${n >> 1}`, path: `/m/A${n >> 1}/Disc 1/01.flac` }));
+  const pair = (n: number, folder: string, title: string) => (source: string) =>
+    item({ source, title, artist: `A${n}`, path: `/m/${n}/${folder}/01.flac`, duration_ms: 100_000 + n });
+  const items = Array.from({ length: 15_000 }, (_, n) => ["navidrome", "jellyfin"].map(pair(n, n % 2 ? "CD 1" : "Unknown Artist/Unknown Album", "Intro"))).flat();
   const began = performance.now();
   expect(new Set(cluster(items).track.values()).size).toBe(15_000);
   expect(performance.now() - began).toBeLessThan(5000);
+});
+
+test("many albums with the same generic endings still match by their full path", () => {
+  const items = Array.from({ length: 90 }, (_, n) => ["navidrome", "jellyfin"].map((source) =>
+    item({ source, artist: "Unknown artist", title: "01 Intro", album: null, path: `/${source}/music/Rip ${n}/CD1/Disc/01 Intro.flac` }))).flat();
+  expect(new Set(cluster(items).track.values()).size).toBe(90);
+});
+
+test("generic folders do not join different songs", () => {
+  const folder = "Unknown Artist/Unknown Album/01.mp3";
+  const blank = { artist: "Unknown artist", album: null };
+  expectGroups([item({ ...blank, title: "Rain", path: `RipA/${folder}` }), item({ ...blank, source: "jellyfin", title: "Snow", duration_ms: 202_000, path: `/m/RipB/${folder}` })], [[0], [1]]);
+  expectGroups(
+    [item({ title: "One", artist: "A", duration_ms: null, path: "Music/Disc 1/01.flac" }), item({ source: "jellyfin", title: "Two", artist: "B", duration_ms: null, path: "/o/Music/Disc 1/01.flac" })],
+    [[0], [1]],
+  );
+});
+
+test("two songs once stored at one path stay apart whatever the other server says", () => {
+  const path = "Band/Album/01.flac";
+  const [a, b] = [{ path, title: "One", artist: "A" }, { path, title: "Two", artist: "B" }];
+  expectGroups([item(a), item(b), item({ ...a, source: "jellyfin", path: `/m/${path}` })], [[0, 2], [1]]);
+  expectGroups([item(a), item(b), item({ source: "jellyfin", title: "01", artist: "Unknown artist", duration_ms: null, path: `/m/${path}` })], [[0], [1], [2]], [2]);
+});
+
+test("different performers of one composer's piece stay apart, with and without a third copy", () => {
+  const piece = { title: "Prelude No. 1", album: "Bach" };
+  const [gould, schiff] = ["J. S. Bach; Glenn Gould", "J. S. Bach; Andras Schiff"];
+  expectGroups(
+    [item({ ...piece, artist: gould }), item({ ...piece, artist: gould, source: "jellyfin" }), item({ ...piece, artist: schiff, duration_ms: 202_000 }), item({ ...piece, artist: "J. S. Bach" })],
+    [[0, 1], [2], [3]], [3],
+  );
+  expectGroups([item({ title: "Duet (feat. Ann)" }), item({ title: "Duet (feat. Bob)" })], [[0], [1]]);
+  expectGroups([item({ title: "Duet (feat. Ann & Bob)" }), item({ source: "jellyfin", title: "Duet", artist: "Band; Ann; Bob" })], [[0, 1]]);
+});
+
+test("two concerts, or a song with live in its name, stay apart", () => {
+  expectGroups([item({ album: "Live in Paris" }), item({ album: "Live in London" })], [[0], [1]]);
+  expectGroups([item({ title: "Live Forever" }), item({ title: "Live Forever", album: "Live at Wembley" })], [[0], [1]]);
+  // The same file without an album tag must not bridge the live and the studio version.
+  const path = "Band/Live/1.mp3";
+  expectGroups([item({ album: "Live in Paris", path }), item({ source: "jellyfin", album: null, path: `/m/${path}` }), item({ album: "Studio" })], [[0, 1], [2]]);
+});
+
+test("only Spotify is looked up by album artist", () => {
+  const timed = item({ artist: "Lead", album_artist: "Band" });
+  expectGroups([timed, item({ source: "jellyfin", artist: "Band", duration_ms: null })], [[0], [1]]);
 });
 
 test("Spotify tracks find the right album, or the only candidate", () => {

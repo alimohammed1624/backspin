@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import { cluster, type Item } from "./match.ts";
+import { cluster, type Item, matchKeys } from "./match.ts";
 
 export interface Observation {
   id: number;
@@ -23,6 +23,9 @@ const compareText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 const inTimeOrder = (a: Observation, b: Observation) =>
   a.start_hi - b.start_hi || a.start_lo - b.start_lo || compareText(a.source_id, b.source_id);
 
+/** Two servers that both measured a play agree on when it ran, apart from clock differences. */
+const MEASURED_GAP_MS = 10_000;
+
 /** Null when the two cannot be the same play, otherwise how far apart they are. */
 function distance(a: Observation, b: Observation): number | null {
   const [vague, exact] = a.start_lo < a.start_hi ? [a, b] : [b, a];
@@ -31,6 +34,9 @@ function distance(a: Observation, b: Observation): number | null {
     const time = vague.start_hi;
     if (time < exact.start_lo - START_TOLERANCE_MS || time > exact.ended_at + START_TOLERANCE_MS) return null;
     return Math.min(Math.abs(time - exact.start_lo), Math.abs(time - exact.ended_at));
+  }
+  if (a.ended_at !== null && b.ended_at !== null && Math.max(a.start_lo - b.ended_at, b.start_lo - a.ended_at) > MEASURED_GAP_MS) {
+    return null;
   }
   const gap = Math.max(a.start_lo - b.start_hi, b.start_lo - a.start_hi, 0);
   if (gap > START_TOLERANCE_MS) return null;
@@ -202,14 +208,48 @@ export function rebuildListens(db: Database, personId: number, trackIds: Iterabl
   }
 }
 
+type StoredItem = Item & { track_id: number | null; uncertain: number };
+
+/** Every item that a change to these could affect: those sharing a key with them, directly or through others. */
+function relatedItems(db: Database, changedItems: Set<number>): StoredItem[] {
+  const itemById = db.query<StoredItem, [number]>("SELECT * FROM items WHERE id = ?");
+  const keysOf = db.query<{ key: string }, [number]>("SELECT key FROM item_keys WHERE item_id = ?");
+  const withKey = db.query<{ item_id: number }, [string]>("SELECT item_id FROM item_keys WHERE key = ?");
+  const forget = db.query("DELETE FROM item_keys WHERE item_id = ?");
+  const remember = db.query("INSERT INTO item_keys (key, item_id) VALUES (?, ?)");
+
+  const found = new Map<number, StoredItem>();
+  const seen = new Set<string>();
+  const keys: string[] = [];
+  const reach = (more: Iterable<string>) => {
+    for (const key of more) if (!seen.has(key) && seen.add(key)) keys.push(key);
+  };
+  for (const id of changedItems) {
+    const item = itemById.get(id)!;
+    found.set(id, item);
+    // The old keys count too: whatever this item used to match may have to regroup.
+    reach(keysOf.all(id).map((r) => r.key));
+    forget.run(id);
+    const current = new Set(matchKeys(item));
+    for (const key of current) remember.run(key, id);
+    reach(current);
+  }
+  for (let key = keys.pop(); key !== undefined; key = keys.pop()) {
+    for (const { item_id } of withKey.all(key)) {
+      if (found.has(item_id)) continue;
+      found.set(item_id, itemById.get(item_id)!);
+      reach(keysOf.all(item_id).map((r) => r.key));
+    }
+  }
+  return [...found.values()];
+}
+
 /**
- * Regroups all items after some descriptions changed, then rebuilds every listen
- * that could be affected, whoever it belongs to.
+ * Regroups the items related to those whose description changed, then rebuilds
+ * every listen that could be affected, whoever it belongs to.
  */
 export function rematch(db: Database, changedItems: Set<number>) {
-  const items = db
-    .query<Item & { track_id: number | null; uncertain: number }, []>("SELECT * FROM items ORDER BY id")
-    .all();
+  const items = relatedItems(db, changedItems);
   const { track, uncertain } = cluster(items);
   const update = db.query("UPDATE items SET track_id = ?, uncertain = ? WHERE id = ?");
   const tracks = new Set<number>();

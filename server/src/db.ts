@@ -57,6 +57,14 @@ const MIGRATIONS = [
   );
   CREATE INDEX items_track ON items(track_id);
 
+  -- What an item can be matched by, so a new track is compared only with related ones.
+  CREATE TABLE item_keys (
+    key TEXT NOT NULL,
+    item_id INTEGER NOT NULL REFERENCES items(id),
+    PRIMARY KEY (key, item_id)
+  ) WITHOUT ROWID;
+  CREATE INDEX item_keys_item ON item_keys(item_id);
+
   -- What a source reported. Never edited. scope keeps source IDs apart between owners.
   CREATE TABLE observations (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

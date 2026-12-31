@@ -44,13 +44,18 @@ beforeEach(() => {
   handle = fresh();
 });
 
+/** The account each session is for, which the page sends back with every change. */
+const viewers = new Map<string, string>();
+
 async function call(path: string, { body, cookie, headers = {} }: { body?: unknown; cookie?: string; headers?: Record<string, string> } = {}) {
   const response = await handle(new Request(`http://x/api/${path}`, {
     method: body === undefined ? "GET" : "POST",
-    headers: { ...(body === undefined ? {} : { "Content-Type": "application/json" }), ...(cookie ? { Cookie: cookie } : {}), ...headers },
+    headers: { ...(body === undefined ? {} : { "Content-Type": "application/json" }), ...(cookie ? { Cookie: cookie, "X-Backspin-Viewer": viewers.get(cookie)! } : {}), ...headers },
     body: body === undefined ? undefined : JSON.stringify(body),
   }));
-  return { status: response.status, body: (await response.json()) as any, cookie: response.headers.get("Set-Cookie")?.split(";")[0] ?? "" };
+  const result = { status: response.status, body: (await response.json()) as any, cookie: response.headers.get("Set-Cookie")?.split(";")[0] ?? "" };
+  if (result.cookie && result.body.viewer) viewers.set(result.cookie, String(result.body.viewer));
+  return result;
 }
 const login = async (server: string, username: string, password: string) =>
   (await call("login", { body: { server, username, password } })).cookie;
@@ -66,8 +71,10 @@ const send = (server: keyof typeof tokens, plays: unknown[]) =>
 
 const T = Date.UTC(2026, 5, 1);
 const item = { id: "s1", title: "Song", artist: "Band", album: "Album", durationMs: 200_000, path: "Band/Album/1.flac" };
-const live = (over: object = {}) => ({ feed: "live", id: "p1", user: { key: "k-sam" }, item, startedAt: T, playedMs: 200_000, ...over });
-const jellyfin = (over: object = {}) => ({
+/** Ends right after the played time unless told otherwise. */
+const ending = (play: any) => ({ ...(typeof play.startedAt === "number" ? { endedAt: play.startedAt + Math.min(play.playedMs, 1e9) } : {}), ...play });
+const live = (over: object = {}) => ending({ feed: "live", id: "p1", user: { key: "k-sam" }, item, startedAt: T, playedMs: 200_000, ...over });
+const jellyfin = (over: object = {}) => ending({
   feed: "live", id: "jp1", user: { id: "j-sam", name: "sam" },
   item: { ...item, id: "x9", path: "/music/Band/Album/1.flac" }, startedAt: T + 1000, playedMs: 150_000, ...over,
 });
@@ -252,12 +259,81 @@ test("impossible times are refused", async () => {
   expect([body.added, body.rejected.length]).toEqual([0, 7]);
 });
 
+test("an open page cannot act for whoever signed in after it", async () => {
+  navidromeUsers.alex = { id: "n2", password: "pw" };
+  await login("navidrome", "sam", "pw");
+  const alex = await login("navidrome", "alex", "pw");
+  const body = { server: "jellyfin", username: "sam", password: "jelly" };
+  expect((await call("link", { cookie: alex, body, headers: { "X-Backspin-Viewer": "999" } })).status).toBe(409);
+  expect((await call("me", { cookie: alex })).body.accounts).toHaveLength(1);
+});
+
+test("a connect request that finishes after a disconnect does not undo it", async () => {
+  const main = await login("navidrome", "sam", "pw");
+  await call("link", { cookie: main, body: { server: "jellyfin", username: "sam", password: "jelly" } });
+  const other = await login("jellyfin", "sam", "jelly");
+  let finish = () => {};
+  const slowBody = new ReadableStream({
+    start(controller) {
+      finish = () => {
+        controller.enqueue(new TextEncoder().encode(JSON.stringify({ server: "navidrome", username: "sam", password: "pw" })));
+        controller.close();
+      };
+    },
+  });
+  const pending = handle(new Request("http://x/api/link", {
+    method: "POST", body: slowBody, headers: { "Content-Type": "application/json", Cookie: other, "X-Backspin-Viewer": viewers.get(other)! },
+  }));
+  expect((await call("unlink", { cookie: main, body: { server: "jellyfin" } })).status).toBe(200);
+  finish();
+  expect((await pending).status).toBe(409);
+  expect((await call("me", { cookie: other })).body.accounts).toHaveLength(1);
+});
+
+test("signing in to one account gives no fresh tries at another", async () => {
+  const guess = () => call("login", { body: { server: "navidrome", username: "alex", password: "no" } });
+  const statuses: number[] = [];
+  for (let i = 0; i < 6; i++) {
+    statuses.push((await guess()).status);
+    if (i === 2) await login("navidrome", "sam", "pw");
+  }
+  expect(statuses).toEqual([401, 401, 401, 401, 429, 429]);
+});
+
+test("matching only related tracks gives the same result as matching all of them", async () => {
+  const { openDatabase } = await import("../src/db.ts");
+  const { ingest } = await import("../src/ingest.ts");
+  const { cluster } = await import("../src/match.ts");
+  let seed = 5;
+  const random = (n: number) => ((seed = Math.imul(seed ^ (seed >>> 15), 0x2c1b3c6d) + 0x6d2b79f5) >>> 7) % n;
+  const pick = <V>(values: V[]): V => values[random(values.length)]!;
+  const uuid = (n: number) => `${String(n).repeat(8)}-0000-4000-8000-000000000000`;
+  for (let round = 0; round < 60; round++) {
+    const db = openDatabase(":memory:");
+    for (let n = 0; n < 25; n++) {
+      const server = pick(["navidrome", "jellyfin"] as const);
+      const { rejected } = ingest(db, server, { plays: [live({
+        id: `p${n}`, user: { key: "k", id: "u" }, startedAt: T + n * 1e6, playedMs: pick([5000, 60_000]),
+        item: { id: `i${random(8)}`, title: pick(["S", "S (Live)", "T"]), artist: pick(["A", "A; X", "A; Y", null]), album: pick(["O", "Live in P", null]),
+          durationMs: pick([null, 1e5, 102_000, 104_000]), path: pick([null, "A/O/1.mp3", "B/O/1.mp3", "/m/A/O/1.mp3"]), mbid: pick([null, null, uuid(1), uuid(2)]) },
+      })] });
+      expect(rejected).toEqual([]);
+    }
+    const items = db.query("SELECT * FROM items").all() as any[];
+    const { track, uncertain } = cluster(items);
+    expect(items.map((i) => [i.track_id, i.uncertain])).toEqual(items.map((i) => [track.get(i.id), uncertain.has(i.id) ? 1 : 0]));
+    const { n } = db.query("SELECT count(*) n FROM listens l JOIN items i ON i.id = l.item_id WHERE l.track_id <> i.track_id").get() as any;
+    expect(n).toBe(0);
+  }
+});
+
 test("access is refused without the right credentials", async () => {
   expect((await call("me")).status).toBe(401);
   expect((await call("listens")).status).toBe(401);
   expect((await call("plugin/plays", { body: { plays: [] } })).status).toBe(401);
   expect((await call("login", { body: { server: "navidrome", username: "sam", password: "no" } })).status).toBe(401);
   expect((await call("logout", { body: {}, headers: { "Sec-Fetch-Site": "cross-site" } })).status).toBe(403);
+  expect((await call("logout", { body: {} })).status).toBe(403);
   // Three more failures reach the limit, whoever they were for.
   for (const username of ["a", "b", "c"]) await call("login", { body: { server: "navidrome", username, password: "no" } });
   expect((await call("login", { body: { server: "navidrome", username: "sam", password: "pw" } })).status).toBe(429);

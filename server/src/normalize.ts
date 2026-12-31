@@ -1,6 +1,6 @@
 /** Remembers results, because regrouping asks for the same names again and again. */
-function remember(work: (text: string) => string): (text: string) => string {
-  const seen = new Map<string, string>();
+function remember<T>(work: (text: string) => T): (text: string) => T {
+  const seen = new Map<string, T>();
   return (text) => {
     let result = seen.get(text);
     if (result === undefined) {
@@ -26,8 +26,9 @@ export const normalize = remember((text) => {
   return words || text.trim().toLowerCase();
 });
 
+/** Finds guest credits. The names are in one of the two groups. */
 const FEATURING =
-  /\s*[([]\s*(?:feat\.?|ft\.?|featuring)\s[^)\]]*[)\]]|\s+(?:feat\.|ft\.|featuring)\s.+?(?=\s-\s|\s*[([]|$)/gi;
+  /\s*[([]\s*(?:feat\.?|ft\.?|featuring)\s([^)\]]*)[)\]]|\s+(?:feat\.|ft\.|featuring)\s(.+?)(?=\s-\s|\s*[([]|$)/gi;
 const REMASTER =
   /\s*(?:-\s+|[([]\s*)(?:\d{4}\s+)?(?:digital(?:ly)?\s+)?remaster(?:ed)?(?:\s+version)?(?:\s+\d{4})?\s*[)\]]?\s*$/i;
 
@@ -52,8 +53,26 @@ const primaryArtist = remember((artist) => {
   return normalize(primary || artist);
 });
 
-const ALTERNATE =
-  /\b(?:live|(?:in|en) concert|en (?:vivo|directo)|ao vivo|unplugged|acoustic|orchestral|a ?cappella|remix(?:es|ed)?|demos?|instrumentals?|karaoke|sessions?)\b/g;
+const JOINING_WORDS = new Set(["and", "the", "feat", "ft", "featuring", "with", "various", "artists", "unknown", "artist"]);
+const creditsOf = remember((json) => {
+  const [artist, title] = JSON.parse(json) as [string, string];
+  const guests = [...title.matchAll(FEATURING)].map((m) => m[1] ?? m[2] ?? "");
+  return new Set([artist, ...guests].flatMap((name) => normalize(name).split(" ")).filter((w) => w && !JOINING_WORDS.has(w)));
+});
 
-/** Kinds of alternate version named by a title or its album, such as "live". */
-export const alternateKinds = remember((text) => [...new Set(normalize(text).match(ALTERNATE) ?? [])].sort().join(" "));
+/** Every name word credited on a track, wherever the guests are written. */
+export const creditWords = (artist: string, title: string): Set<string> => creditsOf(JSON.stringify([artist, title]));
+
+const ALTERNATE =
+  /\b(?:live|(?:in|en) concert|en (?:vivo|directo)|ao vivo|unplugged|acoustic|orchestral|a ?cappella|remix(?:es|ed)?|mixes|edits?|extended|dub|mono|demos?|instrumentals?|karaoke|sessions?)\b/;
+
+/**
+ * Which version of its songs an album stands for. Ordinary albums share one
+ * answer. Live, remix and similar albums each have their own, because two
+ * concerts are two recordings. Null when the album is not known.
+ */
+export function albumVersion(album: string | null): string | null {
+  if (!album) return null;
+  const name = normalize(album);
+  return ALTERNATE.test(name) ? name : "";
+}
