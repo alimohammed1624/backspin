@@ -4,7 +4,7 @@ Your listening history from Jellyfin and Navidrome in one place, turned into a
 rewind for any dates you choose. Later, your queue will follow you between
 devices too.
 
-> **Status: planning.** There is nothing to install yet.
+> **Status: early development.** There is no release to install yet.
 
 ## What it will do
 
@@ -43,6 +43,31 @@ cannot serve web pages, and two separate plugins would split the history.
 
 Tracks are matched by file path when both servers read the same files, then by
 MusicBrainz ID, ISRC, and tags with duration.
+
+## Development
+
+Needs [Bun](https://bun.sh) 1.5+, Docker and ffmpeg.
+
+```sh
+cd server && bun install && bun run check && bun test   # types and tests
+cd .. && bun dev/stack.ts up      # Navidrome, Jellyfin and backspin with generated music
+bun dev/smoke.ts                  # end-to-end check against a fresh stack
+bun server/e2e/ui.ts               # browser check, after the one above
+bun dev/stack.ts down             # remove all of it
+```
+
+`--name` and `--port` let several stacks run side by side. The
+[specification](docs/spec.md) describes how everything is meant to behave.
+
+### Settings
+
+| Variable | Meaning |
+|---|---|
+| `BACKSPIN_NAVIDROME_URL`, `BACKSPIN_JELLYFIN_URL` | Where each server is. Set one or both |
+| `BACKSPIN_NAVIDROME_TOKEN`, `BACKSPIN_JELLYFIN_TOKEN` | A different random text of 24 characters or more for each plugin |
+| `BACKSPIN_PUBLIC_URL` | The address people open. With `https://`, cookies are sent only over HTTPS |
+| `BACKSPIN_BEHIND_PROXY` | `true` when a reverse proxy sets `X-Forwarded-For`, so failed sign-ins are counted per person |
+| `BACKSPIN_PORT`, `BACKSPIN_DATA_DIR` | Default to 4680 and `/data` in the container |
 
 ## Not planned for now
 

@@ -1,0 +1,33 @@
+# Disposable test stack. Use dev/stack.ts rather than running this directly.
+services:
+  navidrome:
+    image: deluan/navidrome:0.66.0
+    ports: ["127.0.0.1:${NAVIDROME_PORT}:4533"]
+    environment:
+      ND_LOGLEVEL: info
+      ND_ENABLEINSIGHTSCOLLECTOR: "false"
+      ND_ENABLEEXTERNALSERVICES: "false"
+      ND_PLUGINS_ENABLED: "true"
+    volumes:
+      - navidrome:/data
+      - ${MUSIC_DIR}:/music:ro
+  jellyfin:
+    image: jellyfin/jellyfin:12.4
+    ports: ["127.0.0.1:${JELLYFIN_PORT}:8096"]
+    volumes:
+      - jellyfin:/config
+      - ${MUSIC_DIR}:/media/music:ro
+  backspin:
+    build: ../server
+    ports: ["127.0.0.1:${BACKSPIN_PORT}:4680"]
+    environment:
+      BACKSPIN_NAVIDROME_URL: http://navidrome:4533
+      BACKSPIN_NAVIDROME_TOKEN: dev-navidrome-token-0000000000
+      BACKSPIN_JELLYFIN_URL: http://jellyfin:8096
+      BACKSPIN_JELLYFIN_TOKEN: dev-jellyfin-token-00000000000
+    volumes:
+      - backspin:/data
+volumes:
+  navidrome:
+  jellyfin:
+  backspin:
