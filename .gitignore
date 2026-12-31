@@ -1,0 +1,20 @@
+# Secrets and local settings
+.env
+.env.*
+!.env.example
+
+# Personal listening data
+/data/
+/imports/
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+*.sqlite-*
+Streaming_History_*.json
+my_spotify_data*.zip
+
+# OS and editor files
+.DS_Store
+.idea/
+.vscode/
