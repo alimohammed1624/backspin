@@ -71,7 +71,7 @@ const row = (over: Partial<Record<number, unknown>> = {}) =>
 
 test("Playback Reporting: local time, own music only, odd lengths", () => {
   const data = reporting([
-    row(), row({ 0: "2026-07-01 13:00:20", 8: -5 }), row({ 0: "2026-07-01 14:00:20", 8: 3 }),
+    row(), row({ 0: "2026-07-01 13:00:20", 8: 1e15 }), row({ 0: "2026-07-01 14:00:20", 8: 3 }),
     row({ 1: "someone" }), row({ 3: "Movie" }), row({ 0: "yesterday" }), row({ 0: "2026-10-25 02:30:00" }),
   ]);
   const report = importPlaybackReporting(db, account, data, "Europe/Berlin");

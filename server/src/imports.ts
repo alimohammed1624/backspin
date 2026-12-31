@@ -207,14 +207,14 @@ export function importPlaybackReporting(db: Database, account: Account, data: Ui
         continue;
       }
       if (!exact) report.adjustedTimes++;
-      const seconds = typeof row.PlayDuration === "number" ? row.PlayDuration : -1;
+      const seconds = typeof row.PlayDuration === "number" && row.PlayDuration <= DAY_MS / 1000 ? row.PlayDuration : -1;
       const start = time - REPORTING_DELAY_MS;
       plays.push({
         // The original clock reading, so importing again with a corrected timezone is recognised.
         feed: "jellyfin-reporting", sourceId: `${row.DateCreated}|${id}`,
         item: { id, ...parseReportedName(name), albumArtist: null, durationMs: null, path: null, mbid: null, isrc: null },
         startLo: start, startHi: start, endedAt: seconds >= 0 ? start + seconds * 1000 : null, describedAt: WEAKEST_DESCRIPTION,
-        // The plugin sometimes records a negative length. That says nothing about how long it played.
+        // The plugin sometimes records a negative or absurd length. That says nothing about how long it played.
         playedMs: seconds >= 0 ? seconds * 1000 : null,
         client: text(row.ClientName), device: text(row.DeviceName),
       });
