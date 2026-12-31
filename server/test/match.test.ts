@@ -152,6 +152,11 @@ test("full paths on both servers match by their shared ending", () => {
   );
 });
 
+test("a short path and a title alone are not enough", () => {
+  const blank = { artist: "Unknown artist", duration_ms: null, title: "Intro" };
+  expectGroups([item({ path: "Disc 1/01.flac", title: "Intro" }), item({ ...blank, source: "jellyfin", path: "/m/X/Disc 1/01.flac" })], [[0], [1]]);
+});
+
 test("thousands of files named alike stay quick", () => {
   const items = Array.from({ length: 30_000 }, (_, n) =>
     item({ source: n % 2 ? "jellyfin" : "navidrome", title: `T${n >> 1}`, artist: `A${n >> 1}`, path: `/m/A${n >> 1}/Disc 1/01.flac` }));

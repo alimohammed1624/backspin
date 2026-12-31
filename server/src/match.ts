@@ -132,7 +132,10 @@ function samePaths(items: Item[], uncertain: Set<number>): Item[][] {
       if (shared === Math.min(a.parts.length, b.parts.length)) return true;
       if (a.item.duration_ms !== null && b.item.duration_ms !== null && artistsAgree(a.item, b.item)) return true;
     }
-    return shared >= 2 && tagsAgree(a.item, b.item);
+    // "Disc 1/01.flac" and a title are not enough. The artists or the lengths must be known to agree as well.
+    const artists = artistKey(a.item.artist) !== null && artistKey(b.item.artist) !== null;
+    const lengths = a.item.duration_ms !== null && b.item.duration_ms !== null;
+    return shared >= 2 && (artists || lengths) && tagsAgree(a.item, b.item);
   };
   const ending = (e: Entry, n: number, title = "") => (e.parts.length < n ? null : JSON.stringify([title, e.parts.slice(-n)]));
   const three = groupBy(withPath, (e) => ending(e, 3));

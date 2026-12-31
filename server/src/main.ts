@@ -17,7 +17,11 @@ const db = openDatabase(join(config.dataDir, "backspin.db"));
 const handle = createApp(config, db);
 const server = Bun.serve({
   port: config.port, idleTimeout: 60,
-  fetch: (request, bun) => handle(request, bun.requestIP(request)?.address),
+  fetch: (request, bun) => {
+    // Only the last address was added by our own proxy. The caller can make up the others.
+    const forwarded = config.behindProxy ? request.headers.get("X-Forwarded-For")?.split(",").at(-1)?.trim() : undefined;
+    return handle(request, forwarded || bun.requestIP(request)?.address);
+  },
 });
 console.log(`backspin is listening on port ${server.port}`);
 

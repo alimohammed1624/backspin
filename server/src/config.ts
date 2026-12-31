@@ -5,6 +5,8 @@ export interface Config {
   dataDir: string;
   webDir: string;
   secureCookies: boolean;
+  /** Take the caller's address from the X-Forwarded-For header a reverse proxy adds. */
+  behindProxy: boolean;
   servers: Partial<Record<ServerKind, { url: string; token: string }>>;
 }
 
@@ -38,6 +40,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     dataDir: env.BACKSPIN_DATA_DIR ?? "./data",
     webDir: env.BACKSPIN_WEB_DIR ?? new URL("../dist/web", import.meta.url).pathname,
     secureCookies: (env.BACKSPIN_PUBLIC_URL ?? "").startsWith("https://"),
+    behindProxy: env.BACKSPIN_BEHIND_PROXY === "true",
     servers,
   };
 }

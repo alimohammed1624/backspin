@@ -34,7 +34,7 @@ const tokens = { navidrome: "n".repeat(24), jellyfin: "j".repeat(24) };
 let handle: ReturnType<typeof createApp>;
 const fresh = () =>
   createApp(
-      { port: 0, dataDir: "", webDir: "/nonexistent", secureCookies: false,
+      { port: 0, dataDir: "", webDir: "/nonexistent", secureCookies: false, behindProxy: false,
         servers: { navidrome: { url, token: tokens.navidrome }, jellyfin: { url, token: tokens.jellyfin } } },
       openDatabase(":memory:"),
     );
@@ -247,9 +247,9 @@ test("a track length learnt from someone else's play updates earlier plays", asy
 test("impossible times are refused", async () => {
   const { body } = await send("navidrome", [
     live({ startedAt: undefined, endedAt: T, playedMs: 1000 }), live({ playedMs: 1e300 }), live({ endedAt: T - 1 }), live({ id: "\ud800" }),
-    live({ playedMs: -5 }), live({ endedAt: T + 10, playedMs: 45_000 }),
+    live({ playedMs: -5 }), live({ endedAt: T + 10, playedMs: 45_000 }), live({ startedAt: Date.UTC(2001, 0, 1), endedAt: T }),
   ]);
-  expect([body.added, body.rejected.length]).toEqual([0, 6]);
+  expect([body.added, body.rejected.length]).toEqual([0, 7]);
 });
 
 test("access is refused without the right credentials", async () => {

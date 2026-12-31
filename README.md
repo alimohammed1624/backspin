@@ -59,6 +59,16 @@ bun dev/stack.ts down             # remove all of it
 `--name` and `--port` let several stacks run side by side. The
 [specification](docs/spec.md) describes how everything is meant to behave.
 
+### Settings
+
+| Variable | Meaning |
+|---|---|
+| `BACKSPIN_NAVIDROME_URL`, `BACKSPIN_JELLYFIN_URL` | Where each server is. Set one or both |
+| `BACKSPIN_NAVIDROME_TOKEN`, `BACKSPIN_JELLYFIN_TOKEN` | A different random text of 24 characters or more for each plugin |
+| `BACKSPIN_PUBLIC_URL` | The address people open. With `https://`, cookies are sent only over HTTPS |
+| `BACKSPIN_BEHIND_PROXY` | `true` when a reverse proxy sets `X-Forwarded-For`, so failed sign-ins are counted per person |
+| `BACKSPIN_PORT`, `BACKSPIN_DATA_DIR` | Default to 4680 and `/data` in the container |
+
 ## Not planned for now
 
 - Automatic takeover between devices

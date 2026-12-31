@@ -16,6 +16,8 @@ export class LoginFailed extends Error {
 }
 
 const TIMEOUT_MS = 10_000;
+const QUICK_CONNECT_TIMEOUT_MS = 1500;
+const QUICK_CONNECT_CACHE_MS = 60_000;
 const NAMES = { navidrome: "Navidrome", jellyfin: "Jellyfin" } as const;
 
 const jellyfinHeader = (deviceId: string, token?: string) =>
@@ -27,12 +29,12 @@ export class Logins {
 
   constructor(private config: Config) {}
 
-  private async call(server: ServerKind, path: string, init: RequestInit = {}): Promise<Response> {
+  private async call(server: ServerKind, path: string, init: RequestInit = {}, timeout = TIMEOUT_MS): Promise<Response> {
     const target = this.config.servers[server];
     if (!target) throw new LoginFailed(`${NAMES[server]} is not set up here`, 409);
     let response: Response;
     try {
-      response = await fetch(target.url + path, { ...init, redirect: "error", signal: AbortSignal.timeout(TIMEOUT_MS) });
+      response = await fetch(target.url + path, { ...init, redirect: "error", signal: AbortSignal.timeout(timeout) });
     } catch {
       throw new LoginFailed(`${NAMES[server]} cannot be reached`, 502);
     }
@@ -107,14 +109,18 @@ export class Logins {
     return identity;
   }
 
-  async quickConnectEnabled(): Promise<boolean> {
-    if (!this.config.servers.jellyfin) return false;
-    try {
-      const response = await this.call("jellyfin", "/QuickConnect/Enabled");
-      return response.ok && (await response.json()) === true;
-    } catch {
-      return false;
+  private quickConnect: { answer: Promise<boolean>; until: number } | null = null;
+
+  /** Every page load asks this, so an unreachable Jellyfin must not hold it up for long. */
+  quickConnectEnabled(): Promise<boolean> {
+    if (!this.config.servers.jellyfin) return Promise.resolve(false);
+    if (!this.quickConnect || this.quickConnect.until < Date.now()) {
+      const answer = this.call("jellyfin", "/QuickConnect/Enabled", {}, QUICK_CONNECT_TIMEOUT_MS)
+        .then(async (response) => response.ok && (await response.json()) === true)
+        .catch(() => false);
+      this.quickConnect = { answer, until: Date.now() + QUICK_CONNECT_CACHE_MS };
     }
+    return this.quickConnect.answer;
   }
 
   async startQuickConnect(): Promise<{ id: string; code: string }> {

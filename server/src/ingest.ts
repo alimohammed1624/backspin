@@ -17,6 +17,7 @@ export interface ItemInput {
 
 export interface PlayInput {
   feed: string;
+  /** Unique among everything this feed ever sends, whoever it is for. */
   sourceId: string;
   item: ItemInput;
   startLo: number;
@@ -134,6 +135,7 @@ function parsePlay(value: unknown, server: ServerKind, now: number) {
   let endedAt: number | null = null;
   if (started !== null) {
     if (ended !== null && ended < started) throw new Invalid("endedAt is before startedAt");
+    if (ended !== null && ended - started > MAX_PLAYED_MS) throw new Invalid("The play lasts longer than a week");
     if (ended !== null && playedMs !== null && playedMs > ended - started + CLOCK_SLACK_MS) {
       throw new Invalid("playedMs is longer than the time between startedAt and endedAt");
     }
