@@ -53,6 +53,7 @@ cd server && bun install && bun run check && bun test   # types and tests
 cd .. && bun dev/stack.ts up      # Navidrome, Jellyfin and backspin with generated music
 bun dev/smoke.ts                  # end-to-end check against a fresh stack
 bun server/e2e/ui.ts               # browser check, after the one above
+bun server/e2e/imports.ts          # imports, after the ones above
 bun dev/stack.ts down             # remove all of it
 ```
 

@@ -12,6 +12,7 @@
     "test": "bun test"
   },
   "dependencies": {
+    "fflate": "^0.8.4",
     "preact": "^11.3.0"
   },
   "devDependencies": {

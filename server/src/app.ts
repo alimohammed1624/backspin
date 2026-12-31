@@ -2,7 +2,9 @@ import type { Database } from "bun:sqlite";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { join, normalize as normalizePath } from "node:path";
 import type { Config, ServerKind } from "./config.ts";
+import { importPlaybackReporting, importSpotify } from "./imports.ts";
 import { ingest, ingestUsers, Invalid, plainGuid } from "./ingest.ts";
+import { isTimeZone } from "./localtime.ts";
 import { type Identity, LoginFailed, Logins } from "./logins.ts";
 import { type Account, accountById, accountForLogin, accountsOf, awaitsPlugin, linkAccount, LinkConflict, newMarker, revisionOf, unlinkAccount } from "./people.ts";
 
@@ -15,6 +17,7 @@ const SESSION_MS = 90 * 86_400_000;
 const ATTEMPT_LIMITS = [{ count: 4, ms: 25_000 }, { count: 10, ms: 5 * 60_000 }];
 const MAX_INGEST_BYTES = 8 * 1024 * 1024;
 const MAX_FORM_BYTES = 16 * 1024;
+export const MAX_UPLOAD_BYTES = 256 * 1024 * 1024;
 
 class HttpError extends Error {
   constructor(readonly status: number, message: string) {
@@ -42,17 +45,22 @@ const PAGE_HEADERS = {
   "Referrer-Policy": "same-origin",
 };
 
-async function readJson(request: Request, limit: number): Promise<any> {
-  if (!/^application\/json\b/i.test(request.headers.get("Content-Type") ?? "")) throw new HttpError(415, "Send JSON");
+async function readBody(request: Request, limit: number): Promise<Buffer> {
   const chunks: Uint8Array[] = [];
   let size = 0;
   for await (const chunk of request.body ?? []) {
     size += chunk.byteLength;
-    if (size > limit) throw new HttpError(413, "Request is too large");
+    if (size > limit) throw new HttpError(413, "This is too large");
     chunks.push(chunk);
   }
+  return Buffer.concat(chunks);
+}
+
+async function readJson(request: Request, limit: number): Promise<any> {
+  if (!/^application\/json\b/i.test(request.headers.get("Content-Type") ?? "")) throw new HttpError(415, "Send JSON");
+  const body = await readBody(request, limit);
   try {
-    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    return JSON.parse(body.toString("utf8"));
   } catch {
     throw new HttpError(400, "Request is not valid JSON");
   }
@@ -199,6 +207,14 @@ export function createApp(config: Config, db: Database) {
     });
   }
 
+  /** Uploads are sent as a raw file, which another site's page cannot do without permission. */
+  async function upload(request: Request): Promise<Buffer> {
+    if (request.headers.get("Content-Type") !== "application/octet-stream") throw new HttpError(415, "Send the file itself");
+    const data = await readBody(request, MAX_UPLOAD_BYTES);
+    if (!data.length) throw new HttpError(400, "This file is empty");
+    return data;
+  }
+
   async function api(request: Request, url: URL, caller: string): Promise<Response> {
     const route = `${request.method} ${url.pathname}`;
     if (route === "GET /api/health") return json({ ok: true });
@@ -245,6 +261,20 @@ export function createApp(config: Config, db: Database) {
         const linkTo = body?.link === true ? requireViewer(request) : null;
         const who = await logins.finishQuickConnect(String(body?.id));
         return who ? completeLogin(request, "jellyfin", who, linkTo) : json({ waiting: true }, 202);
+      }
+      case "POST /api/import/spotify": {
+        const before = requireViewer(request);
+        const data = await upload(request);
+        return json(importSpotify(db, stillViewer(request, before).person_id, data));
+      }
+      case "POST /api/import/playback-reporting": {
+        const before = requireViewer(request);
+        const zone = url.searchParams.get("timezone") ?? "";
+        if (!isTimeZone(zone)) throw new HttpError(400, "Choose the timezone your Jellyfin server uses");
+        const data = await upload(request);
+        const account = accountsOf(db, stillViewer(request, before).person_id).find((a) => a.server === "jellyfin");
+        if (!account) throw new HttpError(409, "Connect your Jellyfin account first");
+        return json(importPlaybackReporting(db, account, data, zone));
       }
       case "POST /api/logout":
         if (request.headers.get(VIEWER_HEADER) === null) throw new HttpError(403, "Sign out from the page itself");

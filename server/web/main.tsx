@@ -1,6 +1,7 @@
 import { render } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { api, ApiError, type Me, setViewer, serverName, type ServerKind, type Setup, UNREACHABLE } from "./api.ts";
+import { Imports } from "./imports.tsx";
 import { Login } from "./login.tsx";
 
 const day = (ms: number) => new Date(ms).toLocaleDateString(undefined, { dateStyle: "long" });
@@ -11,7 +12,7 @@ function History({ history }: { history: Me["history"] }) {
     return (
       <section>
         <h2>Your history</h2>
-        <p class="soft">Nothing here yet. Plays appear once a server plugin is sending them.</p>
+        <p class="soft">Nothing here yet. Import past plays below, or wait for a server plugin to send new ones.</p>
       </section>
     );
   }
@@ -188,6 +189,7 @@ function App() {
           </div>
         ))}
       </section>
+      <Imports jellyfin={connected.has("jellyfin")} onDone={() => act(() => api<Me>("me"))} />
       {available.length > 0 && <Login key={available.join()} setup={setup} servers={available} link onDone={newPage} onSignedOut={(e) => { newPage(null); setError(e.message); }} />}
     </>
   );
