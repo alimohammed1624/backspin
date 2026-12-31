@@ -3,7 +3,12 @@ import { Database } from "bun:sqlite";
 /** Append only: released entries must never change. */
 const MIGRATIONS = [
   `
-  CREATE TABLE persons (id INTEGER PRIMARY KEY AUTOINCREMENT, created_at INTEGER NOT NULL);
+  -- revision goes up whenever accounts are connected or disconnected.
+  CREATE TABLE persons (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at INTEGER NOT NULL,
+    revision INTEGER NOT NULL DEFAULT 0
+  );
 
   CREATE TABLE accounts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

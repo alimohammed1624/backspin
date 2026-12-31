@@ -1,6 +1,6 @@
 import { render } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
-import { api, ApiError, type Me, setViewer, serverName, type ServerKind, type Setup } from "./api.ts";
+import { api, ApiError, type Me, setViewer, serverName, type ServerKind, type Setup, UNREACHABLE } from "./api.ts";
 import { Login } from "./login.tsx";
 
 const day = (ms: number) => new Date(ms).toLocaleDateString(undefined, { dateStyle: "long" });
@@ -34,14 +34,32 @@ function History({ history }: { history: Me["history"] }) {
 function App() {
   const [setup, setSetup] = useState<Setup | null>(null);
   const [me, showMe] = useState<Me | null>(null);
-  // Counts what was shown, so an answer to an older question is not shown over it.
-  const shown = useRef(0);
   const [stale, setStale] = useState(false);
   const setMe = (next: Me | null) => {
-    shown.current++;
     setStale(false);
     setViewer(next);
     showMe(next);
+  };
+  // Answers can arrive late or out of order. One is shown only if nobody signed in or
+  // out since it was asked for, and nothing asked for later has been shown already.
+  const order = useRef({ asked: 0, shown: 0, page: 0 });
+  const newPage = (next: Me | null) => {
+    order.current.page++;
+    setMe(next);
+  };
+  const ask = async (question: () => Promise<Me>): Promise<void> => {
+    const [turn, page] = [++order.current.asked, order.current.page];
+    const current = () => page === order.current.page && turn > order.current.shown;
+    try {
+      const answer = await question();
+      if (!current()) return;
+      order.current.shown = turn;
+      setMe(answer);
+    } catch (e) {
+      if (!current()) return;
+      if (e instanceof ApiError && e.signedOut) newPage(null);
+      throw e;
+    }
   };
   const [error, setError] = useState("");
   const heading = useRef<HTMLHeadingElement>(null);
@@ -79,20 +97,14 @@ function App() {
     if (!signedIn) return;
     const refresh = () => {
       if (document.visibilityState !== "visible") return;
-      const asked = shown.current;
-      api<Me>("me").then(
-        (m) => {
-          // Leave the page alone if someone else has signed in. Its next action will say so.
-          if (asked === shown.current && m.viewer === me.viewer) setMe(m);
-        },
-        (e) => {
-          if (asked !== shown.current) return;
-          if (e instanceof ApiError && e.signedOut) {
-            setMe(null);
-            setError(e.message);
-          } else setStale(true);
-        },
-      );
+      ask(async () => {
+        const next = await api<Me>("me");
+        // Leave the page alone if someone else has signed in. Its next action will say so.
+        return next.viewer === me.viewer ? next : me;
+      }).then(() => setError((shown) => (shown === UNREACHABLE ? "" : shown)), (e) => {
+        if (e instanceof ApiError && e.signedOut) setError(e.message);
+        else setStale(true);
+      });
     };
     const timer = setInterval(refresh, 60_000);
     document.addEventListener("visibilitychange", refresh);
@@ -102,15 +114,23 @@ function App() {
     };
   }, [signedIn, me?.viewer]);
 
-  const act = async (work: () => Promise<Me | null>) => {
+  const act = async (work: () => Promise<Me>) => {
     setError("");
     try {
-      setMe(await work());
+      await ask(work);
     } catch (e) {
-      if (e instanceof ApiError && e.signedOut) setMe(null);
       setError((e as Error).message);
       // Another browser may have changed the accounts.
-      if (e instanceof ApiError && !e.signedOut) await api<Me>("me").then((m) => m.viewer === me?.viewer && setMe(m), () => {});
+      if (e instanceof ApiError && !e.signedOut) await ask(() => api<Me>("me")).catch(() => {});
+    }
+  };
+  const signOut = async () => {
+    setError("");
+    try {
+      await api("logout", {});
+      newPage(null);
+    } catch (e) {
+      setError((e as Error).message);
     }
   };
 
@@ -127,7 +147,7 @@ function App() {
       <>
         <h1 ref={heading} tabIndex={-1}>backspin</h1>
         {error && <p class="error" role="alert">{error}</p>}
-        <Login setup={setup} servers={setup.servers} onDone={(m) => { setError(""); setMe(m); }} />
+        <Login setup={setup} servers={setup.servers} onDone={(m) => { setError(""); newPage(m); }} />
       </>
     );
   }
@@ -143,7 +163,7 @@ function App() {
     <>
       <header>
         <h1 ref={heading} tabIndex={-1}>backspin</h1>
-        <button onClick={() => act(async () => { await api("logout", {}); return null; })}>Sign out</button>
+        <button onClick={signOut}>Sign out</button>
       </header>
       {error && <p class="error" role="alert">{error}</p>}
       {stale && <p class="soft" role="status">backspin cannot be reached, so this may be out of date.</p>}
@@ -162,7 +182,7 @@ function App() {
           </div>
         ))}
       </section>
-      {available.length > 0 && <Login key={available.join()} setup={setup} servers={available} link onDone={setMe} onSignedOut={(e) => { setMe(null); setError(e.message); }} />}
+      {available.length > 0 && <Login key={available.join()} setup={setup} servers={available} link onDone={newPage} onSignedOut={(e) => { newPage(null); setError(e.message); }} />}
     </>
   );
 }

@@ -213,6 +213,42 @@ test("performers stay apart through paths, ISRCs and album artists too", () => {
   expectGroups([item({ album: "Live in Paris", mbid: "a" }), item({ album: "Best Of", mbid: "a", source: "jellyfin" })], [[0, 1]]);
 });
 
+test("a copy crediting everyone does not bridge two performers", () => {
+  const [jane, both, bill] = ["Aurora; Jane", "Aurora; Bill; Jane", "Aurora; Bill"];
+  for (const duration_ms of [200_000, null]) {
+    for (const link of [{ isrc: "i" }, { path: "a/b/1.mp3" }]) {
+      const items = [item({ artist: jane, duration_ms }), item({ artist: both, duration_ms, ...link }), item({ artist: bill, duration_ms, source: "jellyfin", ...link })];
+      if (items[2]!.path) items[2]!.path = `/m/${items[2]!.path}`;
+      expectGroups(items, [[0], [1, 2]], [0]);
+    }
+  }
+});
+
+test("a version of another length has no say in a match", () => {
+  const longer = item({ title: "Dusk (feat. Zed)", artist: "Mira", duration_ms: 260_000 });
+  expectGroups([item({ title: "Dusk", artist: "Mira" }), item({ source: "jellyfin", title: "Dusk", artist: "Mira; Gus" }), longer], [[0, 1], [2]]);
+  expectGroups([item({ album: null }), item({ source: "jellyfin" }), item({ album: "Live in Paris", duration_ms: 300_000 })], [[0, 1], [2]]);
+});
+
+test("one file matches however each server writes its artists", () => {
+  const path = "Ann/Duets/1.mp3";
+  for (const [a, b] of [["Ann & Bob", "Ann; Bob"], ["Ann, Bob", "Ann; Bob"], ["Ann/Bob", "Ann; Bob"], ["Ann", "Ann; Bob"]]) {
+    expectGroups([item({ artist: a!, path }), item({ source: "jellyfin", artist: b!, path: `/m/${path}` })], [[0, 1]]);
+  }
+});
+
+test("a track placed by its file is not called uncertain", () => {
+  const path = "Mira/Dusk/1.mp3";
+  expectGroups(
+    [item({ artist: "Mira", path }), item({ source: "jellyfin", artist: "Mira", path: `/m/${path}` }), item({ artist: "Mira; Zed", album: "B" }), item({ artist: "Mira; Gus", album: "C" })],
+    [[0, 1], [2], [3]],
+  );
+});
+
+test("generic titles without an album match nothing by tags", () => {
+  expectGroups([item({ title: "Intro", album: null }), item({ title: "Intro", album: null, source: "jellyfin" })], [[0], [1]]);
+});
+
 test("a path match does not stretch how far lengths may differ", () => {
   const path = "Band/Album/1.mp3";
   expectGroups(

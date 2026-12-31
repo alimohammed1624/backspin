@@ -54,6 +54,13 @@ export function Login({ setup, servers, link = false, onDone, onSignedOut }: Pro
     };
   }, [quick]);
 
+  // The form can go away while a request is running, for example after signing out.
+  const open = useRef(true);
+  useEffect(() => () => void (open.current = false), []);
+  const done = (me: Me) => {
+    if (open.current) onDone(me);
+  };
+
   const run = async (work: () => Promise<void>) => {
     setBusy(true);
     setError("");
@@ -68,7 +75,7 @@ export function Login({ setup, servers, link = false, onDone, onSignedOut }: Pro
 
   const submit = (event: Event) => {
     event.preventDefault();
-    void run(async () => onDone(await api<Me>(link ? "link" : "login", { server, username, password })));
+    void run(async () => done(await api<Me>(link ? "link" : "login", { server, username, password })));
   };
 
   return (
@@ -77,7 +84,7 @@ export function Login({ setup, servers, link = false, onDone, onSignedOut }: Pro
       {servers.length > 1 && (
         <div class="choices" role="group" aria-label="Server">
           {servers.map((s) => (
-            <button type="button" key={s} aria-pressed={s === server} onClick={() => { setServer(s); setQuick(null); setError(""); }}>
+            <button type="button" key={s} disabled={busy} aria-pressed={s === server} onClick={() => { setServer(s); setQuick(null); setError(""); }}>
               {serverName[s]}
             </button>
           ))}

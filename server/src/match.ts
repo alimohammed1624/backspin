@@ -23,7 +23,7 @@ const DURATION_TOLERANCE_MS = 3000;
 /** Two readings of one file differ only by rounding to whole seconds. */
 const SAME_FILE_TOLERANCE_MS = 1500;
 /** An ending shared by more files than this, such as "Unknown Artist/Unknown Album/01.mp3", says nothing. */
-const MAX_SAME_ENDING = 64;
+export const MAX_SAME_ENDING = 64;
 
 class Groups {
   private parent = new Map<number, number>();
@@ -60,6 +60,9 @@ function groupBy<T>(values: Iterable<T>, key: (value: T) => string | null): Map<
   return result;
 }
 
+const endingKey = (parts: string[], n: number) => `p:${JSON.stringify(parts.slice(-n))}`;
+export const isEndingKey = (key: string) => key.startsWith("p:");
+
 const pathParts = (path: string) => path.normalize("NFC").split(/[\\/]+/).filter(Boolean);
 
 /** What an item is called by this artist, or null if its tags do not say enough to match by. */
@@ -68,6 +71,7 @@ function songKey(item: Item, name = item.artist as string | null): string | null
   if (artist === null || item.title === UNKNOWN_TITLE) return null;
   // Every album can have its own "Intro".
   const album = isGenericTitle(item.title) ? normalize(item.album ?? "") : null;
+  if (album === "") return null;
   return JSON.stringify([titleKey(item.title), artist, album]);
 }
 
@@ -83,14 +87,14 @@ export function matchKeys(item: Item): string[] {
   if (item.path) {
     const parts = pathParts(item.path);
     keys.push(`f:${JSON.stringify([item.source, parts])}`);
-    if (parts.length >= 3) keys.push(`p:${JSON.stringify(parts.slice(-3))}`);
+    for (let n = 3; n <= parts.length; n++) keys.push(endingKey(parts, n));
   }
   return keys;
 }
 
 const isSubset = (a: Set<string>, b: Set<string>) => [...a].every((word) => b.has(word));
 
-/** True when each set of names contains the smaller ones, so all could describe one performance. */
+/** True unless two of these each name someone the other does not. */
 function creditsAgree(credits: Set<string>[]): boolean {
   const sorted = [...credits].sort((a, b) => a.size - b.size);
   return sorted.every((set, i) => i === 0 || isSubset(sorted[i - 1]!, set));
@@ -100,7 +104,8 @@ class Matcher {
   private groups: Groups;
   private uncertain = new Set<number>();
 
-  constructor(private items: Item[]) {
+  /** `crowded` holds path endings known to be shared by too many files, not all of which are in `items`. */
+  constructor(private items: Item[], private crowded: Set<string>) {
     this.groups = new Groups(items.map((i) => i.id));
   }
 
@@ -123,6 +128,21 @@ class Matcher {
       if (partners && [...partners].some((source) => source !== i.source)) this.uncertain.delete(i.id);
     }
     return { track: new Map(this.items.map((i) => [i.id, this.groups.find(i.id)])), uncertain: this.uncertain };
+  }
+
+  /** Marks an item as possibly belonging elsewhere, unless an earlier and stronger rule already placed it. */
+  private doubt(item: Item) {
+    if (!this.placed.has(this.groups.find(item.id))) this.uncertain.add(item.id);
+  }
+  private placed = new Set<number>();
+  private notePlaced() {
+    const sources = new Map<number, string>();
+    this.placed.clear();
+    for (const i of this.items) {
+      const root = this.groups.find(i.id);
+      if ((sources.get(root) ?? i.source) !== i.source) this.placed.add(root);
+      sources.set(root, i.source);
+    }
   }
 
   /**
@@ -150,10 +170,11 @@ class Matcher {
     for (const list of lists) {
       if (!contradictory.has(chains.find(this.groups.find(list[0]!.id)))) joins.push(list.map((i) => i.id));
       else if (new Set(list.map((i) => this.groups.find(i.id))).size > 1) {
-        for (const i of list) if (!i.mbid) this.uncertain.add(i.id);
+        for (const i of list) if (!i.mbid) this.doubt(i);
       }
     }
     for (const ids of joins) this.groups.joinAll(ids);
+    this.notePlaced();
   }
 
   private canBeOne(items: Item[], { versions = true, credits = true, tags = false }): boolean {
@@ -178,7 +199,11 @@ class Matcher {
       const span = all.length ? Math.max(...all) - Math.min(...all) : 0;
       if (span > Math.max(DURATION_TOLERANCE_MS, ...spans)) return false;
     }
-    return !credits || creditsAgree(already.map((g) => new Set(g.flatMap((i) => [...creditWords(i)]))));
+    if (!credits) return true;
+    // Compared one by one: the names of a whole group together would hide who contradicts whom.
+    // What a stronger rule has already joined is left alone.
+    const names = already.map((g) => [...new Map(g.map((i) => [[...creditWords(i)].sort().join(" "), creditWords(i)])).values()]);
+    return names.every((mine, n) => names.slice(n + 1).every((theirs) => mine.every((a) => theirs.every((b) => creditsAgree([a, b])))));
   }
 
   /** Finds items that point at the same file. */
@@ -195,7 +220,7 @@ class Matcher {
         const runs = list[0]!.duration_ms === null ? [{ run: list, clear: true }] : runsByDuration(list);
         for (const { run, clear } of runs) {
           if (run.length < 2) continue;
-          if (!clear) for (const i of run) this.uncertain.add(i.id);
+          if (!clear) for (const i of run) this.doubt(i);
           else {
             result.push(run);
             for (const i of run) file.set(i, run);
@@ -205,7 +230,7 @@ class Matcher {
     }
 
     const endings = new Map<string, Item[]>();
-    const ending = (i: Item, n: number) => JSON.stringify(parts.get(i)!.slice(-n));
+    const ending = (i: Item, n: number) => endingKey(parts.get(i)!, n);
     for (const [i, p] of parts) {
       for (let n = 3; n <= p.length; n++) {
         const key = ending(i, n);
@@ -219,7 +244,8 @@ class Matcher {
       const length = parts.get(from)!.length;
       for (let n = length; n >= 3; n--) {
         const near = endings.get(ending(from, n))!;
-        if (near.length > MAX_SAME_ENDING) return [];
+        // Shorter endings are shared by even more files.
+        if (near.length > MAX_SAME_ENDING || this.crowded.has(ending(from, n))) return [];
         const fitting = near.filter((to) => {
           const whole = n === Math.min(length, parts.get(to)!.length);
           return to.source !== from.source && sameFile(from, to, whole || n >= 4);
@@ -230,7 +256,7 @@ class Matcher {
     };
     for (const item of parts.keys()) {
       const top = best(item);
-      if (top.length > 1) this.uncertain.add(item.id);
+      if (top.length > 1) this.doubt(item);
       if (top.length !== 1) continue;
       const mutual = top[0]!.every((to) => {
         const back = best(to);
@@ -243,14 +269,17 @@ class Matcher {
 
   private sameTimedTags(): Item[][] {
     const timed = groupBy(this.items, (i) => (i.duration_ms === null ? null : songKey(i)));
+    // Lengths come first and last: a longer version has no say here, and one left out may break up a run.
     return [...timed.values()].flatMap((same) =>
-      this.byVersion(same).flatMap((version) =>
-        this.byCredits(version).flatMap((list) =>
-          runsByDuration(list).flatMap(({ run, clear }) => {
-            if (clear) return [run];
-            if (new Set(run.map((i) => this.groups.find(i.id))).size > 1) for (const i of run) this.uncertain.add(i.id);
-            return [];
-          }),
+      runsByDuration(same).flatMap(({ run }) =>
+        this.byVersion(run).flatMap((version) =>
+          this.byCredits(version).flatMap((list) =>
+            runsByDuration(list).flatMap(({ run: close, clear }) => {
+              if (clear) return [close];
+              if (new Set(close.map((i) => this.groups.find(i.id))).size > 1) for (const i of close) this.doubt(i);
+              return [];
+            }),
+          ),
         ),
       ),
     );
@@ -296,7 +325,7 @@ class Matcher {
         const pool = sameAlbum.length ? sameAlbum : fits.filter((c) => version === null || albumVersion(c.album) === version);
         const roots = new Set(pool.map((c) => this.groups.find(c.id)));
         if (roots.size === 1) result.push([...list, ...pool]);
-        else if (roots.size > 1) for (const i of list) this.uncertain.add(i.id);
+        else if (roots.size > 1) for (const i of list) this.doubt(i);
       }
     }
     return result;
@@ -308,7 +337,7 @@ class Matcher {
     const unknown = items.filter((i) => albumVersion(i.album) === null);
     if (!unknown.length) return [...versions.values()];
     if (versions.size <= 1) return [items];
-    for (const i of unknown) this.uncertain.add(i.id);
+    for (const i of unknown) this.doubt(i);
     return [...versions.values(), unknown];
   }
 
@@ -319,7 +348,7 @@ class Matcher {
     const fullest = [...words.values()].filter((set) => ![...words.values()].some((other) => other.size > set.size && isSubset(set, other)));
     const lists = groupBy(items, (i) => {
       const fits = new Set(fullest.filter((set) => isSubset(words.get(i)!, set)).map((set) => JSON.stringify([...set].sort())));
-      if (fits.size > 1) this.uncertain.add(i.id);
+      if (fits.size > 1) this.doubt(i);
       return JSON.stringify([...fits].sort());
     });
     return [...lists.values()];
@@ -341,10 +370,10 @@ function runsByDuration(items: Item[]): { run: Item[]; clear: boolean }[] {
 function sameFile(a: Item, b: Item, strong: boolean): boolean {
   const lengths = a.duration_ms !== null && b.duration_ms !== null;
   if (lengths && Math.abs(a.duration_ms! - b.duration_ms!) > SAME_FILE_TOLERANCE_MS) return false;
-  if (!creditsAgree([creditWords(a), creditWords(b)])) return false;
-  const [x, y] = [artistKey(a.artist), artistKey(b.artist)];
-  if (x !== null && y !== null) {
-    if (x !== y) return false;
+  // By words, because one server may write "A & B" where the other lists A and B.
+  const [x, y] = [creditWords(a), creditWords(b)];
+  if (!creditsAgree([x, y])) return false;
+  if (artistKey(a.artist) !== null && artistKey(b.artist) !== null) {
     if (a.title !== UNKNOWN_TITLE && titleKey(a.title) === titleKey(b.title)) return true;
   }
   // The tags are missing, wrong, or not read yet on one server. Then the path has to carry the match.
@@ -353,6 +382,6 @@ function sameFile(a: Item, b: Item, strong: boolean): boolean {
 }
 
 /** Groups items that are the same recording. The result does not depend on the order of the input. */
-export function cluster(items: Item[]): Clusters {
-  return new Matcher([...items].sort((a, b) => a.id - b.id)).run();
+export function cluster(items: Item[], crowded = new Set<string>()): Clusters {
+  return new Matcher([...items].sort((a, b) => a.id - b.id), crowded).run();
 }

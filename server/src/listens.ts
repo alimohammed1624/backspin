@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import { cluster, type Item, matchKeys } from "./match.ts";
+import { cluster, isEndingKey, type Item, matchKeys, MAX_SAME_ENDING } from "./match.ts";
 
 export interface Observation {
   id: number;
@@ -16,8 +16,9 @@ export interface Observation {
 const FEED_ORDER = ["jellyfin-live", "navidrome-live", "spotify", "jellyfin-reporting", "navidrome-history"];
 const rank = (feed: string) => (FEED_ORDER.indexOf(feed) + 1 || FEED_ORDER.length + 1);
 
-/** Allows for clock differences and late reports. */
-const START_TOLERANCE_MS = 60_000;
+/** How far off a feed's times can be. Its own server's clock is close, a guess or another company's clock is not. */
+const slack = (feed: string) => (feed.endsWith("-live") || feed === "navidrome-history" ? 10_000 : 60_000);
+const MAX_SLACK_MS = 60_000;
 
 const compareText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 const inTimeOrder = (a: Observation, b: Observation) =>
@@ -32,16 +33,19 @@ function ranTogether(a: Observation, b: Observation): boolean {
 
 /** Null when the two cannot be the same play, otherwise how far apart they are. */
 function distance(a: Observation, b: Observation): number | null {
+  const tolerance = Math.max(slack(a.feed), slack(b.feed));
   const [vague, exact] = a.start_lo < a.start_hi ? [a, b] : [b, a];
   if (vague.start_lo < vague.start_hi && exact.start_lo === exact.start_hi && exact.ended_at !== null) {
     // A time that may be the start or the stop fits anywhere within the play, pauses included.
     const time = vague.start_hi;
-    if (time < exact.start_lo - START_TOLERANCE_MS || time > exact.ended_at + START_TOLERANCE_MS) return null;
+    if (time < exact.start_lo - tolerance || time > exact.ended_at + tolerance) return null;
     return Math.min(Math.abs(time - exact.start_lo), Math.abs(time - exact.ended_at));
   }
-  if (a.ended_at !== null && b.ended_at !== null && !ranTogether(a, b)) return null;
+  if (a.ended_at !== null && b.ended_at !== null && tolerance < MAX_SLACK_MS) {
+    return ranTogether(a, b) ? Math.abs(a.start_lo - b.start_lo) : null;
+  }
   const gap = Math.max(a.start_lo - b.start_hi, b.start_lo - a.start_hi, 0);
-  if (gap > START_TOLERANCE_MS) return null;
+  if (gap > tolerance) return null;
   return Math.min(Math.abs(a.start_lo - b.start_lo), Math.abs(a.start_hi - b.start_hi));
 }
 
@@ -80,11 +84,11 @@ function align(left: Play[], right: Observation[]): [Play, Observation][] {
   const latest = Float64Array.from(right, reachOf);
   for (let j = 1; j < n; j++) latest[j] = Math.max(latest[j]!, latest[j - 1]!);
   const from = left.map((p) => {
-    const start = Math.min(...p.map((o) => o.start_lo)) - START_TOLERANCE_MS;
+    const start = Math.min(...p.map((o) => o.start_lo)) - MAX_SLACK_MS;
     return firstWhere(n, (j) => latest[j]! >= start);
   });
   const to = left.map((p) => {
-    const end = Math.max(...p.map(reachOf)) + START_TOLERANCE_MS;
+    const end = Math.max(...p.map(reachOf)) + MAX_SLACK_MS;
     return firstWhere(n, (j) => earliest[j]! > end);
   });
   for (let i = m - 2; i >= 0; i--) from[i] = Math.min(from[i]!, from[i + 1]!);
@@ -159,7 +163,7 @@ export function groupPlays(observations: Observation[]): Play[] {
     for (const play of plays) result.push(play);
   };
   for (const o of sorted) {
-    if (nearby.length && o.start_lo > reach + START_TOLERANCE_MS) {
+    if (nearby.length && o.start_lo > reach + MAX_SLACK_MS) {
       finish();
       nearby = [];
       reach = -Infinity;
@@ -214,15 +218,21 @@ export function rebuildListens(db: Database, personId: number, trackIds: Iterabl
 
 type StoredItem = Item & { track_id: number | null; uncertain: number };
 
-/** Every item that a change to these could affect: those sharing a key with them, directly or through others. */
-function relatedItems(db: Database, changedItems: Set<number>): StoredItem[] {
+/**
+ * Every item that a change to these could affect: those sharing a key with them,
+ * directly or through others. A path ending that was already too common to match
+ * by leads nowhere, and is returned as crowded instead.
+ */
+function relatedItems(db: Database, changedItems: Set<number>): { items: StoredItem[]; crowded: Set<string> } {
   const itemById = db.query<StoredItem, [number]>("SELECT * FROM items WHERE id = ?");
   const keysOf = db.query<{ key: string }, [number]>("SELECT key FROM item_keys WHERE item_id = ?");
   const withKey = db.query<{ item_id: number }, [string]>("SELECT item_id FROM item_keys WHERE key = ?");
   const forget = db.query("DELETE FROM item_keys WHERE item_id = ?");
   const remember = db.query("INSERT INTO item_keys (key, item_id) VALUES (?, ?)");
 
+  const holders = db.query<{ n: number }, [string]>("SELECT count(*) n FROM item_keys WHERE key = ?");
   const found = new Map<number, StoredItem>();
+  const crowded = new Set<string>();
   const seen = new Set<string>();
   const keys: string[] = [];
   const reach = (more: Iterable<string>) => {
@@ -239,13 +249,18 @@ function relatedItems(db: Database, changedItems: Set<number>): StoredItem[] {
     reach(current);
   }
   for (let key = keys.pop(); key !== undefined; key = keys.pop()) {
+    if (isEndingKey(key)) {
+      const { n } = holders.get(key)!;
+      if (n > MAX_SAME_ENDING) crowded.add(key);
+      if (n > MAX_SAME_ENDING + changedItems.size) continue;
+    }
     for (const { item_id } of withKey.all(key)) {
       if (found.has(item_id)) continue;
       found.set(item_id, itemById.get(item_id)!);
       reach(keysOf.all(item_id).map((r) => r.key));
     }
   }
-  return [...found.values()];
+  return { items: [...found.values()], crowded };
 }
 
 /**
@@ -253,8 +268,8 @@ function relatedItems(db: Database, changedItems: Set<number>): StoredItem[] {
  * every listen that could be affected, whoever it belongs to.
  */
 export function rematch(db: Database, changedItems: Set<number>) {
-  const items = relatedItems(db, changedItems);
-  const { track, uncertain } = cluster(items);
+  const { items, crowded } = relatedItems(db, changedItems);
+  const { track, uncertain } = cluster(items, crowded);
   const update = db.query("UPDATE items SET track_id = ?, uncertain = ? WHERE id = ?");
   const tracks = new Set<number>();
   for (const item of items) {

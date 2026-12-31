@@ -14,6 +14,8 @@ export interface Me {
   history: { listens: number; skips: number; first: number | null; last: number | null; estimated: number; untimed: number; uncertain: number };
 }
 
+export const UNREACHABLE = "backspin cannot be reached";
+
 export class ApiError extends Error {
   /** `reached` is false when backspin did not answer at all. */
   constructor(message: string, readonly signedOut = false, readonly reached = true) {
@@ -32,7 +34,7 @@ export async function api<T>(path: string, body?: unknown): Promise<T> {
       method: "POST", headers: { "Content-Type": "application/json", "X-Backspin-Viewer": viewer }, body: JSON.stringify(body),
     });
   } catch {
-    throw new ApiError("backspin cannot be reached", false, false);
+    throw new ApiError(UNREACHABLE, false, false);
   }
   const result = await response.json().catch(() => null);
   if (!response.ok) throw new ApiError(result?.error ?? "Something went wrong", result?.signedOut === true);

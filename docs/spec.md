@@ -88,7 +88,8 @@ first. Each is paired in time order, making as many pairs as possible and then
 choosing the closest, so a track on repeat pairs up correctly. A time that may be
 the start or the stop fits anywhere within a measured play, pauses included.
 Two measured plays are one only if they overlap for at least half of the shorter
-one. Pairs never cross in
+one. Other times from the two servers may be 10 seconds off, and imported ones a
+minute. Pairs never cross in
 time, so two devices playing one track at once may leave a
 report unpaired. The most precise source supplies the time and
 played duration. The result must not depend on the order in which data arrived.
@@ -124,7 +125,8 @@ Rules that hold throughout:
 - **Performers stay apart.** If two tracks each credit someone the other does
   not, as artist, album artist or guest, they are different. Two pianists playing
   one composer are an example.
-- **Generic titles** such as "Intro" match by tags only within the same album.
+- **Generic titles** such as "Intro" match by tags only within the same album,
+  and never when an album is not known.
 - **IDs come first.** One MusicBrainz recording ID means one recording, even if
   its album or performers are described differently. A shared ISRC outranks the
   album, but not the performers.

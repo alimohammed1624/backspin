@@ -48,11 +48,10 @@ function fields(value: unknown, name: string): Fields {
   return value as Fields;
 }
 
-function optionalText(from: Fields, key: string, max = MAX_TEXT): string | null {
+/** Descriptions only. Anything that is not text counts as missing, because a bad tag must not cost the play. */
+function optionalText(from: Fields, key: string): string | null {
   const value = from[key];
-  if (value === undefined || value === null) return null;
-  if (typeof value !== "string") throw new Invalid(`${key} must be text`);
-  return value.trim().slice(0, max) || null;
+  return typeof value === "string" ? value.trim().slice(0, MAX_TEXT).toWellFormed() || null : null;
 }
 
 /** IDs and paths must stay exact, so long ones are refused rather than shortened. */
@@ -136,7 +135,8 @@ function parsePlay(value: unknown, server: ServerKind, now: number) {
   const [started, ended, reported] = [time("startedAt"), time("endedAt"), time("reportedAt")];
   let range: [number, number];
   let endedAt: number | null = null;
-  if (started !== null) {
+  if (play.feed === "live") {
+    if (started === null) throw new Invalid("A live play needs startedAt and endedAt");
     if (ended === null) throw new Invalid("startedAt needs endedAt");
     if (ended < started) throw new Invalid("endedAt is before startedAt");
     if (ended - started > MAX_PLAYED_MS) throw new Invalid("The play lasts longer than a week");
@@ -148,7 +148,7 @@ function parsePlay(value: unknown, server: ServerKind, now: number) {
   } else if (reported !== null) {
     // The source does not say whether this is the start or the stop.
     range = [reported - (item.durationMs ?? UNKNOWN_DURATION_MS), reported];
-  } else throw new Invalid("Give startedAt and endedAt, or reportedAt");
+  } else throw new Invalid("A play from history needs reportedAt");
   if (range[0] < EARLIEST - DAY_MS) throw new Invalid("The play would start before 2000");
 
   const parsed: PlayInput = {

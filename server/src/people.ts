@@ -11,6 +11,13 @@ export interface Account {
   marker: string | null;
 }
 
+/** Changes whenever this person's accounts do. */
+export function revisionOf(db: Database, personId: number): string {
+  const { revision } = db.query<{ revision: number }, [number]>("SELECT revision FROM persons WHERE id = ?").get(personId)!;
+  return `${personId}:${revision}`;
+}
+const revise = (db: Database, personId: number) => db.query("UPDATE persons SET revision = revision + 1 WHERE id = ?").run(personId);
+
 export class LinkConflict extends Error {}
 
 function newPerson(db: Database): number {
@@ -160,6 +167,7 @@ export function linkAccount(db: Database, personId: number, account: Account) {
   db.query("DELETE FROM listens WHERE person_id = ?").run(from);
   rebuildListens(db, personId, tracks);
   removeIfEmpty(db, from);
+  revise(db, personId);
 }
 
 /** Gives the account back its own separate history. Uploaded history stays with this person. */
@@ -173,5 +181,6 @@ export function unlinkAccount(db: Database, personId: number, server: ServerKind
   db.query("UPDATE observations SET person_id = ? WHERE account_id = ?").run(separate, account.id);
   rebuildListens(db, personId, tracks);
   rebuildListens(db, separate, tracks);
+  revise(db, personId);
   return true;
 }

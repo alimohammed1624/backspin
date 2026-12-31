@@ -41,6 +41,14 @@ test("two measured plays are one only if they ran at the same time", () => {
   expect(sizes([measured("navidrome-live", 0, 2), measured("jellyfin-live", 1000, 2)])).toEqual([2]);
 });
 
+test("switching servers between two plays keeps both", () => {
+  const live = { ...at("jellyfin-live", 0), ended_at: 40_000 };
+  expect(sizes([live, at("navidrome-history", 49_000, 89_000)])).toEqual([1, 1]);
+  expect(sizes([live, at("navidrome-history", 0, 40_000)])).toEqual([2]);
+  // One server noticed the start late, but both saw the same play.
+  expect(sizes([{ ...at("navidrome-live", 0), ended_at: 180_000 }, { ...at("jellyfin-live", 61_000), ended_at: 180_000 }])).toEqual([2]);
+});
+
 test("a paused play still matches a report made when it stopped", () => {
   const paused = { ...at("navidrome-live", 0), ended_at: 14 * MIN };
   expect(sizes([paused, report(14 * MIN)])).toEqual([2]);
@@ -57,7 +65,7 @@ test("every report in a listen agrees with every other one", () => {
 
 test("a very long repeat stays quick and pairs up", () => {
   const began = performance.now();
-  for (const [length, gap, offset] of [[2001, 1.5 * MIN, 10_000], [4001, 1.5 * MIN, 50_000], [30_000, MIN, 500]] as const) {
+  for (const [length, gap, offset] of [[2001, 1.5 * MIN, 10_000], [4001, 1.5 * MIN, 8_000], [30_000, MIN, 500]] as const) {
     const plays = Array.from({ length }, (_, n) => [at("navidrome-live", n * gap), at("jellyfin-live", n * gap + offset)]).flat();
     expect(groupPlays(plays)).toHaveLength(length);
   }

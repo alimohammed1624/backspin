@@ -69,6 +69,51 @@ try {
   await see("10 listens since");
   step("an account can be disconnected and reconnected with Quick Connect");
 
+  // Hold back the page's own refreshes, and let their answers arrive in the order we choose.
+  const held: { release: (listens: number) => Promise<void> }[] = [];
+  await page.route("**/api/me", async (route) => {
+    const answer = await (await route.fetch()).json();
+    held.push({ release: (listens) => route.fulfill({ json: { ...answer, history: { ...answer.history, listens } } }) });
+  });
+  const refresh = async (count: number) => {
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    while (held.length < count) await Bun.sleep(20);
+  };
+  await refresh(1);
+  await refresh(2);
+  await held[0]!.release(11);
+  await see("11 listens since");
+  await held[1]!.release(12);
+  await see("12 listens since");
+  await refresh(3);
+  await refresh(4);
+  await held[3]!.release(14);
+  await see("14 listens since");
+  await held[2]!.release(13);
+  await Bun.sleep(300);
+  await see("14 listens since");
+  step("overlapping refreshes never show an older answer over a newer one");
+
+  await refresh(5);
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await page.getByRole("heading", { name: "Sign in" }).waitFor();
+  await held[4]!.release(15);
+  await Bun.sleep(300);
+  assert.equal(await page.getByText("Your history").count(), 0);
+  await page.unroute("**/api/me");
+  step("an answer arriving after signing out is not shown");
+
+  await page.getByLabel("Navidrome username").fill("sam");
+  await page.getByLabel("Password").fill("sam-demo");
+  await page.getByLabel("Password").press("Enter");
+  await see("10 listens since");
+  await page.route("**/api/**", (route) => route.abort());
+  await page.getByRole("button", { name: "Disconnect Jellyfin" }).click();
+  await page.getByRole("alert").filter({ hasText: "backspin cannot be reached" }).waitFor();
+  await page.unroute("**/api/**");
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await page.getByRole("alert").waitFor({ state: "detached" });
+  step("an outage is explained, and the message goes once it is over");
   await page.getByRole("button", { name: "Sign out" }).click();
   await page.getByRole("heading", { name: "Sign in" }).waitFor();
   await page.reload();

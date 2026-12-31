@@ -262,6 +262,9 @@ test("a bad track length never costs the play", async () => {
   const lengths = [-1, 0, 9e12, "3:20", null, {}];
   const { body } = await send("navidrome", lengths.map((durationMs, n) => live({ id: `d${n}`, item: { ...item, id: `d${n}`, durationMs } })));
   expect([body.added, body.rejected]).toEqual([6, []]);
+  const odd = await send("navidrome", [live({ id: "odd", item: { id: "odd", title: 7, artist: ["A"], album: {}, mbid: 5 } })]);
+  expect(odd.body.added).toBe(1);
+  expect((await send("navidrome", [{ ...live({ id: "half" }), startedAt: undefined, reportedAt: T }])).body.rejected).toHaveLength(1);
 });
 
 test("impossible times are refused", async () => {
@@ -303,6 +306,36 @@ test("a connect request that finishes after a disconnect does not undo it", asyn
   expect((await call("me", { cookie: other })).body.accounts).toHaveLength(1);
 });
 
+test("a connect that was overtaken by connecting and disconnecting does not take effect", async () => {
+  const [one, two] = [await login("navidrome", "sam", "pw"), await login("navidrome", "sam", "pw")];
+  const body = { server: "jellyfin", username: "sam", password: "jelly" };
+  let finish = () => {};
+  const slowBody = new ReadableStream({
+    start(controller) {
+      finish = () => {
+        controller.enqueue(new TextEncoder().encode(JSON.stringify(body)));
+        controller.close();
+      };
+    },
+  });
+  const pending = handle(new Request("http://x/api/link", {
+    method: "POST", body: slowBody, headers: { "Content-Type": "application/json", Cookie: two, "X-Backspin-Viewer": viewers.get(two)! },
+  }));
+  expect((await call("link", { cookie: one, body })).status).toBe(200);
+  expect((await call("unlink", { cookie: one, body: { server: "jellyfin" } })).status).toBe(200);
+  finish();
+  expect((await pending).status).toBe(409);
+  expect((await call("me", { cookie: one })).body.accounts).toHaveLength(1);
+});
+
+test("an old tab cannot sign out whoever came after", async () => {
+  const cookie = await login("navidrome", "sam", "pw");
+  expect((await call("logout", { cookie, body: {}, headers: { "X-Backspin-Viewer": "999" } })).status).toBe(409);
+  expect((await call("me", { cookie })).status).toBe(200);
+  expect((await call("logout", { cookie, body: {} })).status).toBe(200);
+  expect((await call("logout", { cookie, body: {} })).status).toBe(200);
+});
+
 test("signing in to one account gives no fresh tries at another", async () => {
   const guess = () => call("login", { body: { server: "navidrome", username: "alex", password: "no" } });
   const statuses: number[] = [];
@@ -337,6 +370,28 @@ test("matching only related tracks gives the same result as matching all of them
     expect(items.map((i) => [i.track_id, i.uncertain])).toEqual(items.map((i) => [track.get(i.id), uncertain.has(i.id) ? 1 : 0]));
     const { n } = db.query("SELECT count(*) n FROM listens l JOIN items i ON i.id = l.item_id WHERE l.track_id <> i.track_id").get() as any;
     expect(n).toBe(0);
+  }
+});
+
+test("many files with one ending are left out consistently, one by one or all at once", async () => {
+  const { openDatabase } = await import("../src/db.ts");
+  const { ingest } = await import("../src/ingest.ts");
+  const { cluster, MAX_SAME_ENDING } = await import("../src/match.ts");
+  const db = openDatabase(":memory:");
+  const add = (server: "navidrome" | "jellyfin", n: number, folder = "CD1/Disc") =>
+    ingest(db, server, { plays: [live({ id: `${server}${n}`, user: { key: "k", id: "u" }, item: {
+      id: `f${n}`, title: `T${server}${n}`, artist: null, durationMs: 100_000 + n * 5000, path: `/${server}/music/Rip ${n}/${folder}/01.flac` } })] });
+  const check = () => {
+    const items = db.query("SELECT * FROM items").all() as any[];
+    const { track, uncertain } = cluster(items);
+    expect(items.map((i) => [i.track_id, i.uncertain])).toEqual(items.map((i) => [track.get(i.id), uncertain.has(i.id) ? 1 : 0]));
+    return new Set(items.map((i) => i.track_id)).size;
+  };
+  for (let n = 0; n < MAX_SAME_ENDING / 2 + 4; n++) {
+    add("navidrome", n);
+    add("jellyfin", n);
+    // The full folder names still tell the files apart.
+    expect(check()).toBe(n + 1);
   }
 });
 

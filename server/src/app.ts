@@ -4,7 +4,7 @@ import { join, normalize as normalizePath } from "node:path";
 import type { Config, ServerKind } from "./config.ts";
 import { ingest, ingestUsers, Invalid, plainGuid } from "./ingest.ts";
 import { type Identity, LoginFailed, Logins } from "./logins.ts";
-import { type Account, accountById, accountForLogin, accountsOf, awaitsPlugin, linkAccount, LinkConflict, newMarker, unlinkAccount } from "./people.ts";
+import { type Account, accountById, accountForLogin, accountsOf, awaitsPlugin, linkAccount, LinkConflict, newMarker, revisionOf, unlinkAccount } from "./people.ts";
 
 const COOKIE = "backspin_session";
 const SESSION_MS = 90 * 86_400_000;
@@ -23,6 +23,7 @@ class HttpError extends Error {
 }
 
 const VIEWER_HEADER = "X-Backspin-Viewer";
+type Viewer = Account & { revision: string };
 
 class SignedOut extends HttpError {
   constructor() {
@@ -85,18 +86,18 @@ export function createApp(config: Config, db: Database) {
    * so an old tab cannot act for whoever signed in after it was opened. Other
    * sites cannot send this header at all.
    */
-  function requireViewer(request: Request): Account {
+  function requireViewer(request: Request): Viewer {
     const account = requireAccount(request);
     if (request.headers.get(VIEWER_HEADER) !== String(account.id)) {
       throw new HttpError(409, "Someone else has signed in since this page was opened. Reload it");
     }
-    return account;
+    return { ...account, revision: revisionOf(db, account.person_id) };
   }
 
   /** Call after waiting for anything: accounts may have been connected or disconnected meanwhile. */
-  function stillViewer(request: Request, before: Account): Account {
+  function stillViewer(request: Request, before: Viewer): Viewer {
     const now = requireViewer(request);
-    if (now.person_id !== before.person_id) throw new HttpError(409, "Your accounts changed meanwhile. Try again");
+    if (now.revision !== before.revision) throw new HttpError(409, "Your accounts changed meanwhile. Try again");
     return now;
   }
 
@@ -120,7 +121,7 @@ export function createApp(config: Config, db: Database) {
   }
 
   /** With `linkTo`, adds the account to that person. Otherwise starts a session for the account. */
-  async function completeLogin(request: Request, server: ServerKind, who: Identity, linkTo: Account | null): Promise<Response> {
+  async function completeLogin(request: Request, server: ServerKind, who: Identity, linkTo: Viewer | null): Promise<Response> {
     if (linkTo) linkTo = stillViewer(request, linkTo);
     const { account, marker } = db
       .transaction(() => {
@@ -247,6 +248,12 @@ export function createApp(config: Config, db: Database) {
       }
       case "POST /api/logout":
         if (request.headers.get(VIEWER_HEADER) === null) throw new HttpError(403, "Sign out from the page itself");
+        try {
+          requireViewer(request);
+        } catch (error) {
+          // Nobody is signed in any more, which is what was asked for.
+          if (!(error instanceof SignedOut)) throw error;
+        }
         endSession(request);
         return json({ ok: true }, 200, { "Set-Cookie": cookie("", 0) });
       case "POST /api/unlink": {
