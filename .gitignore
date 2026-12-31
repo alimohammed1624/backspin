@@ -21,3 +21,5 @@ my_spotify_data*.zip
 node_modules/
 dist/
 /dev/.stacks/
+/plugins/jellyfin/bin/
+/plugins/jellyfin/obj/

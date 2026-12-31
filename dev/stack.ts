@@ -89,6 +89,19 @@ async function installNavidromePlugin() {
   await until("Navidrome", async () => (await fetch(`${navidrome}/ping`)).ok);
 }
 
+async function installJellyfinPlugin() {
+  const container = `${name}-jellyfin-1`;
+  const folder = "/config/plugins/backspin_0.1.0.0";
+  const settings = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<PluginConfiguration><Url>http://backspin:4680</Url>" +
+    "<Token>dev-jellyfin-token-00000000000</Token></PluginConfiguration>\n";
+  await Bun.write(join(work, "Backspin.xml"), settings);
+  await $`docker exec ${container} mkdir -p ${folder} /config/plugins/configurations`.quiet();
+  await $`docker cp -q ${join(import.meta.dir, "../plugins/jellyfin/dist")}/. ${container}:${folder}/`.quiet();
+  await $`docker cp -q ${join(work, "Backspin.xml")} ${container}:/config/plugins/configurations/Backspin.xml`.quiet();
+  await $`docker restart -t 5 ${container}`.quiet();
+  await until("Jellyfin", async () => (await fetch(`${jellyfin}/System/Info/Public`)).ok && (await fetch(`${jellyfin}/health`)).ok);
+}
+
 async function setUpNavidrome() {
   await until("Navidrome", async () => (await fetch(`${navidrome}/ping`)).ok);
   const [admin, ...others] = users;
@@ -149,11 +162,12 @@ async function setUpJellyfin() {
     const { Items } = await send(`${jellyfin}/Items?Recursive=true&IncludeItemTypes=Audio`, undefined, auth, "GET");
     return Items.filter((i: any) => i.RunTimeTicks).length >= tracks.length;
   });
+  if (values.plugins) await installJellyfinPlugin();
 }
 
 switch (positionals[0]) {
   case "up": {
-    await Promise.all([generateMusic(), values.plugins && $`${join(import.meta.dir, "../plugins/navidrome/build.sh")}`.quiet()]);
+    await Promise.all([generateMusic(), ...(values.plugins ? ["navidrome", "jellyfin"] : []).map((p) => $`${join(import.meta.dir, "../plugins", p, "build.sh")}`.quiet())]);
     await $`${compose} up -d --build --quiet-pull`.env(env).quiet();
     await Promise.all([
       setUpNavidrome(), setUpJellyfin(),
